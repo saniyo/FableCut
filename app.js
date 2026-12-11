@@ -3165,7 +3165,7 @@ function releaseOriginalPlayers() {
 async function refreshProxyStatus() {
   if (!state.connected) return;
   const vids = project.media.filter((m) => m.kind === "video" && !m.transient && isLocalSrc(m.src));
-  if (!vids.length) { if (proxyStatus.size) { proxyStatus.clear(); renderBin(); } return; }
+  if (!vids.length) { runtime.proxyKnown = true; if (proxyStatus.size) { proxyStatus.clear(); renderBin(); } return; }
   try {
     const res = await fetch("/api/proxy/status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ srcs: [...new Set(vids.map((m) => m.src))] }) });
     if (!res.ok) return;
@@ -3173,7 +3173,9 @@ async function refreshProxyStatus() {
     const before = JSON.stringify([...proxyStatus]);
     proxyStatus.clear();
     for (const m of vids) { const s = status[m.src]; if (s && s.state !== "none") proxyStatus.set(m.id, s); }
-    if (JSON.stringify([...proxyStatus]) !== before) onProxiesChanged();
+    const first = !runtime.proxyKnown;
+    runtime.proxyKnown = true;   // players may be made now (see getClipEl)
+    if (first || JSON.stringify([...proxyStatus]) !== before) onProxiesChanged();
   } catch { }
 }
 /** SSE "proxy": one file's proxy moved on (queued, progress, ready, failed, deleted). */
@@ -4211,6 +4213,7 @@ function onProjectSwitched() {
   runtime.mediaAux.clear();
   runtime.wavePeaks.clear();
   proxyStatus.clear();
+  runtime.proxyKnown = false; runtime.proxyWaitUntil = undefined;   // TSG: players wait for this project's proxy list
 }
 function initProjectsUi() {
   const ov = $("projectsOverlay"), btn = $("btnProjectsDash");
@@ -8977,6 +8980,12 @@ function getClipEl(c) {
   if (el && m && el._fcSrc !== src) { releaseClipEl(c.id); el = null; }
   if (el) { el._fcUsedAt = performance.now(); return el; }
   if (!m) return null;
+  // TSG: with proxies on, wait for the proxy list (a few seconds at most) before making a video
+  // player: the original it would load meanwhile is many times the size and holds a connection
+  if (c.kind === "video" && state.connected && !runtime.proxyKnown && !runtime.forceOriginals && !state.exporting && proxiesOn()) {
+    runtime.proxyWaitUntil ??= performance.now() + 5000;
+    if (performance.now() < runtime.proxyWaitUntil) return null;
+  }
   el = document.createElement(c.kind === "audio" ? "audio" : "video");
   el._fcUsedAt = performance.now();
   el.preload = "auto"; el.src = src; el.playsInline = true;
@@ -8995,7 +9004,9 @@ function getClipEl(c) {
 const PLAYER_AHEAD_S = 3, PLAYER_BEHIND_S = 1, PLAYER_LOADING_MAX = 3, PLAYER_IDLE_MS = 3000;
 function playersLoading() {
   let n = 0;
-  for (const el of runtime.clipEls.values()) if (el.tagName === "VIDEO" && el.networkState === 2) n++;
+  // loading now, or made a moment ago and not started yet (its networkState is still EMPTY then)
+  for (const el of runtime.clipEls.values())
+    if (el.tagName === "VIDEO" && !el.error && (el.networkState === 2 || (el.readyState < 3 && el.networkState !== 1))) n++;
   return n;
 }
 /** The clip's player as wanted at timeline time t: always for a clip on screen at t; for one
