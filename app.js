@@ -2044,8 +2044,16 @@ function getAudioBuffer(m) {
   const src = m.src;
   let p = runtime.audioBufs.get(src);
   if (!p) {
-    p = fetch(src).then((r) => r.arrayBuffer())
-      .then((ab) => getDecodeCtx().decodeAudioData(ab));
+    // TSG: a video's sound comes as a small audio-only file when the server can make one (ffmpeg):
+    // decoding the whole video for its sound downloaded hundreds of MB over a slow link
+    const whole = () => fetch(src).then((r) => r.arrayBuffer());
+    const bytes = m.kind === "video" && state.connected && isLocalSrc(src)
+      ? fetch("/api/audio-of?src=" + encodeURIComponent(src)).then((r) => {
+        if (r.status === 204) throw new Error("no sound in " + m.name);
+        return r.ok ? r.arrayBuffer() : whole();
+      }, whole)
+      : whole();
+    p = bytes.then((ab) => getDecodeCtx().decodeAudioData(ab));
     runtime.audioBufs.set(src, p);
     p.catch(() => runtime.audioBufs.delete(src));
   }

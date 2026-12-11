@@ -122,6 +122,7 @@ if (!fs.existsSync(PROJECT_FILE)) {
 
 /* ── SSE clients + file watching ── */
 const sseClients = new Set();
+const inflight = new Map();   // TSG: res -> {url, since, port, range}
 /* TSG: what the user is doing in the open editor (playhead, selection, tool).
    The editor POSTs it as it changes; agents GET /api/presence. Memory only. */
 let presence = null;
@@ -304,6 +305,33 @@ function run(cmd, args) {
 /** A "/media/…" or "/library/…" src → an existing file inside that root, or null.
  *  Every src-accepting endpoint resolves through here: basename alone is not
  *  enough (library has subfolders) and a bare join is a traversal hole. */
+/* TSG: a video's sound on its own. The first audio stream of a file as a small audio-only
+   file, made once with ffmpeg and kept in analysis/audio/ (named after the file's size and
+   date, so a replaced file gets a new one). null = the file has no sound. */
+const audioOfJobs = new Map();
+function audioOf(file) {
+  const st = fs.statSync(file);
+  const key = `${path.basename(file, path.extname(file))}-${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}`;
+  const dir = path.join(ANALYSIS_DIR, "audio"), out = path.join(dir, key + ".m4a"), none = path.join(dir, key + ".none");
+  if (fs.existsSync(out)) return Promise.resolve(out);
+  if (fs.existsSync(none)) return Promise.resolve(null);
+  if (!audioOfJobs.has(key)) audioOfJobs.set(key, (async () => {
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = out + ".part.m4a", noStream = /matches no streams|does not contain any stream/i;
+    // the stream as it is when the container takes it (no re-encode, the same samples); else AAC
+    let r = await runFfmpeg(["-v", "error", "-y", "-i", file, "-vn", "-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", tmp], 120000);
+    if (r.code !== 0 && !noStream.test(r.stderr))
+      r = await runFfmpeg(["-v", "error", "-y", "-i", file, "-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp], 300000);
+    if (r.code !== 0) {
+      try { fs.unlinkSync(tmp); } catch { }
+      if (noStream.test(r.stderr)) { fs.writeFileSync(none, ""); return null; }
+      throw new Error("could not take the sound out of " + path.basename(file) + ": " + r.stderr.slice(-200));
+    }
+    fs.renameSync(tmp, out);
+    return out;
+  })().finally(() => audioOfJobs.delete(key)));
+  return audioOfJobs.get(key);
+}
 function resolveSrc(src) {
   const p = decodeURIComponent(String(src || "").split("?")[0]);
   const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
@@ -741,6 +769,16 @@ const server = http.createServer(async (req, res) => {
   }
   const url = new URL(req.url, "http://localhost");
   const p = decodeURIComponent(url.pathname);
+  // TSG: what each connection is doing right now (GET /api/debug/requests) — a browser keeps only
+  // six connections to a server, so a stuck editor is usually six long requests
+  inflight.set(res, { url: req.url.slice(0, 120), since: Date.now(), port: req.socket.remotePort, range: req.headers.range || null });
+  res.on("close", () => inflight.delete(res));
+  if (p === "/api/debug/requests") {
+    const now = Date.now();
+    sendJSON(res, 200, { sse: sseClients.size, requests: [...inflight.entries()].filter(([r]) => r !== res)
+      .map(([r, q]) => ({ ...q, ageS: Math.round((now - q.since) / 100) / 10, sent: r.socket ? r.socket.bytesWritten : null, since: undefined })) });
+    return;
+  }
   // never serve dotfiles/dot-directories (.git, .gitignore, …)
   if (p.split(/[\\/]/).some((seg) => seg.startsWith("."))) { res.writeHead(403); res.end(); return; }
 
@@ -1672,6 +1710,21 @@ const server = http.createServer(async (req, res) => {
       }
       const r = await denoiseFile(file, MEDIA_DIR, opts.amount);
       sendJSON(res, 200, { src: "/media/" + encodeURIComponent(r.name), name: r.name, duration: r.duration, channels: r.channels, cached: r.cached });
+    } catch (e) { sendJSON(res, 500, { error: String(e.message || e) }); }
+    return;
+  }
+
+  /* API (TSG): GET /api/audio-of?src=/media/x.mp4 → that video's sound as a small audio-only
+     file (204: it has none). The editor decodes this for waveforms and the export mix instead
+     of downloading the whole video — hundreds of MB on every load over a slow link. */
+  if (p === "/api/audio-of") {
+    const file = resolveSrc(url.searchParams.get("src"));
+    if (!file) { sendJSON(res, 404, { error: "src must name a file under /media/ or /library/" }); return; }
+    if (!HAS_FFMPEG) { sendJSON(res, 503, { error: "ffmpeg not found on PATH" }); return; }
+    try {
+      const out = await audioOf(file);
+      if (!out) { res.writeHead(204); res.end(); return; }
+      serveFile(req, res, out);
     } catch (e) { sendJSON(res, 500, { error: String(e.message || e) }); }
     return;
   }
