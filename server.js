@@ -1676,6 +1676,17 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  /* API (TSG): music map — the agent's reading of a music file, shown on hover */
+  if (p === "/api/music-map") {
+    const src = url.searchParams.get("src") || "";
+    const name = path.basename(decodeURIComponent(src));
+    const f = path.join(ANALYSIS_DIR, "music-maps", name + ".json");
+    if (!name || !fs.existsSync(f)) { sendJSON(res, 404, { error: "no music map" }); return; }
+    try { sendJSON(res, 200, JSON.parse(fs.readFileSync(f, "utf8"))); }
+    catch (e) { sendJSON(res, 500, { error: String(e.message || e) }); }
+    return;
+  }
+
   /* API (TSG): presence — the open editor reports, agents read */
   if (p === "/api/presence") {
     if (req.method === "POST") {

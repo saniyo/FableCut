@@ -6332,6 +6332,55 @@ function timelinePointerDown(e) {
 }
 els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
 
+/* TSG music map: hover an audio clip to read what the agent hears there
+   (section, bar/beat, its description). Data: GET /api/music-map?src=… */
+(function musicMapHint() {
+  const maps = new Map();   // src -> Promise<map|null>
+  const load = (src) => {
+    if (!maps.has(src)) maps.set(src, fetch("/api/music-map?src=" + encodeURIComponent(src), { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null));
+    return maps.get(src);
+  };
+  let tip = null, seq = 0;
+  const hide = () => { if (tip) tip.hidden = true; };
+  const find = (list, t) => (list || []).find((x) => t >= x.t0 && t < x.t1);
+  els.tracksContent.addEventListener("pointerleave", hide);
+  els.tracksContent.addEventListener("pointermove", async (e) => {
+    if (state.gesture || e.buttons) { hide(); return; }
+    const div = e.target.closest(".clip");
+    const c = div && getClip(div.dataset.id);
+    const m = c && c.kind === "audio" && c.mediaId ? getMedia(c.mediaId) : null;
+    if (!m) { hide(); return; }
+    const my = ++seq;
+    const map = await load(m.src);
+    if (my !== seq) return;
+    if (!map) { hide(); return; }
+    const tl = timeAtEvent(e);
+    const t = mediaTimeAt(c, tl);
+    const lines = [];
+    if (map.grid && map.grid.T) {
+      const b = Math.floor((t - map.grid.t0) / map.grid.T);
+      lines.push(`<b>${t.toFixed(2)} с</b> · біт ${b} · такт ${Math.floor(b / 4) + 1}.${(((b % 4) + 4) % 4) + 1}`);
+    } else lines.push(`<b>${t.toFixed(2)} с</b>`);
+    const sec = find(map.sections, t), bar = find(map.bars, t);
+    if (sec) lines.push(`<span style=\"color:#ffcc33\">${sec.label}</span> — ${sec.text || ""}`);
+    if (bar && bar.text) lines.push(bar.text);
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.className = "tsg-music-hint";
+      Object.assign(tip.style, { position: "fixed", zIndex: 9999, maxWidth: "360px", padding: "8px 10px",
+        background: "rgba(15,15,20,.95)", color: "#eee", font: "12px/1.4 system-ui,sans-serif",
+        border: "1px solid #555", borderRadius: "8px", pointerEvents: "none", whiteSpace: "normal" });
+      document.body.appendChild(tip);
+    }
+    tip.innerHTML = lines.join("<br>");
+    tip.hidden = false;
+    const x = Math.min(e.clientX + 16, window.innerWidth - 372);
+    tip.style.left = x + "px";
+    tip.style.top = Math.max(8, e.clientY - tip.offsetHeight - 12) + "px";
+  });
+})();
+
 /* TSG presence: tell the server where the user is (playhead, selection, tool)
    so the agent can see it. Sent only when something changed, at most 2×/s. */
 (function presenceReporter() {
