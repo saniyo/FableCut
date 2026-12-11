@@ -6581,10 +6581,115 @@ function startClipGesture(e, c, mode, collapseOnClick) {
     } else if (collapseOnClick) {
       selectClip(c.id);
     }
+    if (!moved && mode === "move" && !push && c.kind === "video") openSlipPreview(c);   // TSG
     if (runtime.pendingSync) syncFromServer();
   };
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+}
+
+/* ── TSG: Slip preview — a small player over the clicked clip ──
+   Drag in it left/right to slip the clip through its source (same place and
+   length on the timeline, another moment). The bar below is the whole source
+   with the clip's window lit; click or drag it to put the window there. */
+let slipPop = null;
+function closeSlipPreview() {
+  if (!slipPop) return;
+  try { slipPop.video.pause(); slipPop.video.removeAttribute("src"); slipPop.video.load(); } catch { }
+  slipPop.el.remove();
+  document.removeEventListener("pointerdown", slipPop.outside, true);
+  document.removeEventListener("keydown", slipPop.esc, true);
+  slipPop = null;
+}
+function openSlipPreview(c) {
+  closeSlipPreview();
+  const m = getMedia(c.mediaId);
+  const div = els.tracks.querySelector(`.clip[data-id="${c.id}"]`);
+  if (!m || !div || !(m.duration > 0)) return;
+  const sp = clipSpeed(c);
+  const span = () => c.duration * sp;              // source seconds the clip shows
+  const aspect = m.width && m.height ? m.width / m.height : 9 / 16;
+  const H = 300, W = Math.max(170, Math.round(H * aspect));
+  const el = document.createElement("div");
+  el.className = "tsg-slip-pop";
+  Object.assign(el.style, { position: "fixed", zIndex: 9998, width: W + "px", padding: "6px", background: "#16161c",
+    border: "1px solid #7a5cff", borderRadius: "10px", boxShadow: "0 8px 30px rgba(0,0,0,.6)", userSelect: "none",
+    touchAction: "none", font: "11px/1.3 system-ui,sans-serif", color: "#ddd" });
+  el.innerHTML = `<div class="h" style="margin-bottom:4px"></div>`
+    + `<video muted playsinline preload="auto" style="width:100%;height:${H}px;object-fit:cover;border-radius:6px;background:#000;cursor:ew-resize"></video>`
+    + `<div class="bar" style="position:relative;height:14px;margin-top:5px;background:#2a2a33;border-radius:4px;cursor:pointer">`
+    + `<div class="win" style="position:absolute;top:0;bottom:0;background:#7a5cff;border-radius:4px"></div></div>`;
+  document.body.appendChild(el);
+  const video = el.querySelector("video"), head = el.querySelector(".h"), bar = el.querySelector(".bar"), win = el.querySelector(".win");
+  video.src = mediaPlaySrc(m);
+  const r = div.getBoundingClientRect();
+  el.style.left = Math.min(Math.max(6, r.left + r.width / 2 - W / 2 - 6), window.innerWidth - W - 20) + "px";
+  el.style.top = Math.max(6, r.top - el.offsetHeight - 10) + "px";
+  const paint = () => {
+    head.innerHTML = `<b>Slip</b> · тягни ← → · момент ${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} с із ${m.duration.toFixed(1)} с`;
+    win.style.left = (100 * c.in / m.duration) + "%";
+    win.style.width = Math.max(0.8, 100 * span() / m.duration) + "%";
+  };
+  const loop = () => {   // play the clip's window round and round
+    if (slipPop?.dragging) return;
+    if (video.currentTime < c.in - 0.05 || video.currentTime >= c.in + span()) video.currentTime = c.in;
+  };
+  video.addEventListener("timeupdate", loop);
+  video.addEventListener("loadedmetadata", () => { video.currentTime = c.in; video.play().catch(() => { }); }, { once: true });
+  // one drag = one undo step; slipClip keeps linked partners and the source bounds
+  const startDrag = (e, absolute) => {
+    e.preventDefault(); e.stopPropagation();
+    const probe = FableCutEdit.hasSourceTime(c) ? slipClip(c, 0) : "no source";
+    if (typeof probe === "string") { toast(probe); return; }
+    const snapshot = JSON.stringify(project.clips);
+    const group = withLinked([c]);
+    const in0 = new Map(group.map((x) => [x.id, x.in]));
+    const x0 = e.clientX;
+    let changed = false;
+    slipPop.dragging = true;
+    video.pause();
+    const apply = (ev) => {
+      for (const x of group) x.in = in0.get(x.id);
+      let target;   // wanted new In, in source seconds
+      if (absolute) {
+        const br = bar.getBoundingClientRect();
+        target = clamp((ev.clientX - br.left) / br.width, 0, 1) * m.duration - span() / 2;
+      } else target = c.in + (ev.clientX - x0) / state.pps * sp;   // drag right = later moment
+      const r2 = slipClip(c, (c.in - target) / sp);
+      if (typeof r2 === "number" && Math.abs(c.in - in0.get(c.id)) > 1e-6) changed = true;
+      video.currentTime = c.in;
+      paint();
+      state.dirtyTimeline = true;
+      showTrimReadout(ev, `Slip ${c.in.toFixed(2)} с`);
+    };
+    if (absolute) apply(e);
+    const onMove = (ev) => apply(ev);
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      hideTrimReadout();
+      if (!slipPop) return;
+      slipPop.dragging = false;
+      if (changed) {
+        runtime.undo.push(snapshot);
+        if (runtime.undo.length > 100) runtime.undo.shift();
+        runtime.redo.length = 0;
+        scheduleSave();
+        renderInspector();
+      }
+      video.play().catch(() => { });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+  video.addEventListener("pointerdown", (e) => startDrag(e, false));
+  bar.addEventListener("pointerdown", (e) => startDrag(e, true));
+  const outside = (e) => { if (!el.contains(e.target)) closeSlipPreview(); };
+  const esc = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeSlipPreview(); } };
+  slipPop = { el, video, outside, esc, dragging: false };
+  setTimeout(() => document.addEventListener("pointerdown", outside, true), 0);
+  document.addEventListener("keydown", esc, true);
+  paint();
 }
 
 /* ── Marquee (rubber-band) selection on empty timeline area ──
