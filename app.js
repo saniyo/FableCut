@@ -6630,7 +6630,7 @@ function openSlipPreview(c) {
     + `<span class="spv" style="width:40px;text-align:right"></span></div>`
     + `<div style="display:flex;gap:4px;margin-top:5px;flex-wrap:wrap">`
     + btn("z1", "зум 1×", "Повний кадр") + btn("s1", "швидкість 1×", "Звичайна швидкість") + btn("close", "✕", "Закрити (Esc)")
-    + `<span style="opacity:.7;margin-left:4px">тяг ← → момент · колесо зум · Shift+колесо швидкість · Shift+тяг зсунути кадр</span></div>`;
+    + `<span style="opacity:.7;margin-left:4px">тяг у рамці — зсунути кадр · тяг поза рамкою ← → — момент · колесо зум · Shift+колесо швидкість</span></div>`;
   document.body.appendChild(el);
   const $ = (q) => el.querySelector(q);
   const video = $("video"), head = $(".h"), bar = $(".bar"), win = $(".win"), cropBox = $(".crop"), vw = $(".vw");
@@ -6707,7 +6707,7 @@ function openSlipPreview(c) {
   const startDrag = (e, absolute) => {
     e.preventDefault(); e.stopPropagation();
     if (locked()) return;
-    const pan = !absolute && e.shiftKey;
+    const pan = !absolute && (e.shiftKey || insideCrop(e));
     if (!pan) {
       const probe = FableCutEdit.hasSourceTime(c) ? slipClip(c, 0) : "no source";
       if (typeof probe === "string") { toast(probe); return; }
@@ -6755,6 +6755,15 @@ function openSlipPreview(c) {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   };
+  // TSG: grab the yellow frame to move it; outside it a drag slips the moment
+  const insideCrop = (e) => {
+    const b = cropBox.getBoundingClientRect();
+    return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom
+      && (c.props?.scale ?? 1) > 1.001;
+  };
+  vw.addEventListener("pointermove", (e) => {
+    if (!slipPop?.dragging) video.style.cursor = insideCrop(e) || e.shiftKey ? "move" : "ew-resize";
+  });
   video.addEventListener("pointerdown", (e) => startDrag(e, false));
   bar.addEventListener("pointerdown", (e) => startDrag(e, true));
   vw.addEventListener("wheel", (e) => {
