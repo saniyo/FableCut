@@ -6606,70 +6606,139 @@ function openSlipPreview(c) {
   const m = getMedia(c.mediaId);
   const div = els.tracks.querySelector(`.clip[data-id="${c.id}"]`);
   if (!m || !div || !(m.duration > 0)) return;
-  const sp = clipSpeed(c);
-  const span = () => c.duration * sp;              // source seconds the clip shows
+  const fps = projectFps();
+  const spd = () => clipSpeed(c);
+  const span = () => c.duration * spd();              // source seconds the clip shows
+  const cw = project.width || 1080, ch = project.height || 1920;
   const aspect = m.width && m.height ? m.width / m.height : 9 / 16;
-  const H = 300, W = Math.max(170, Math.round(H * aspect));
+  const H = Math.round(clamp(window.innerHeight * 0.55, 320, 600)), W = Math.max(240, Math.round(H * aspect));
+  const btn = (k, t, title) => `<button type="button" data-k="${k}" title="${title}" style="background:#2a2a36;color:#eee;border:1px solid #444;border-radius:5px;padding:2px 7px;cursor:pointer">${t}</button>`;
   const el = document.createElement("div");
   el.className = "tsg-slip-pop";
-  Object.assign(el.style, { position: "fixed", zIndex: 9998, width: W + "px", padding: "6px", background: "#16161c",
+  Object.assign(el.style, { position: "fixed", zIndex: 9998, width: W + "px", padding: "8px", background: "#16161c",
     border: "1px solid #7a5cff", borderRadius: "10px", boxShadow: "0 8px 30px rgba(0,0,0,.6)", userSelect: "none",
-    touchAction: "none", font: "11px/1.3 system-ui,sans-serif", color: "#ddd" });
-  el.innerHTML = `<div class="h" style="margin-bottom:4px"></div>`
+    touchAction: "none", font: "11px/1.35 system-ui,sans-serif", color: "#ddd" });
+  el.innerHTML = `<div class="h" style="margin-bottom:5px"></div>`
     + `<div class="vw" style="position:relative;height:${H}px;border-radius:6px;overflow:hidden;background:#000">`
     + `<video muted playsinline preload="auto" style="width:100%;height:100%;object-fit:cover;cursor:ew-resize"></video>`
     + `<div class="crop" style="position:absolute;border:2px solid #ffcc33;box-shadow:0 0 0 999px rgba(0,0,0,.45);pointer-events:none"></div></div>`
-    + `<div class="bar" style="position:relative;height:14px;margin-top:5px;background:#2a2a33;border-radius:4px;cursor:pointer">`
-    + `<div class="win" style="position:absolute;top:0;bottom:0;background:#7a5cff;border-radius:4px"></div></div>`;
+    + `<div class="bar" style="position:relative;height:14px;margin-top:6px;background:#2a2a33;border-radius:4px;cursor:pointer" title="Усе вихідне відео; клік/тяг — поставити вікно кліпу сюди">`
+    + `<div class="win" style="position:absolute;top:0;bottom:0;background:#7a5cff;border-radius:4px"></div></div>`
+    + `<div style="display:flex;gap:4px;align-items:center;margin-top:6px;flex-wrap:wrap">`
+    + btn("play", "⏯", "Пауза / програвання (пробіл)") + btn("prev", "◀ кадр", "Зсунути на кадр раніше (←)") + btn("next", "кадр ▶", "Зсунути на кадр пізніше (→)")
+    + `<span style="margin-left:6px">Швидкість</span><input class="spd" type="range" min="-2" max="2" step="0.01" style="flex:1;min-width:70px">`
+    + `<span class="spv" style="width:40px;text-align:right"></span></div>`
+    + `<div style="display:flex;gap:4px;margin-top:5px;flex-wrap:wrap">`
+    + btn("z1", "зум 1×", "Повний кадр") + btn("s1", "швидкість 1×", "Звичайна швидкість") + btn("close", "✕", "Закрити (Esc)")
+    + `<span style="opacity:.7;margin-left:4px">тяг ← → момент · колесо зум · Shift+колесо швидкість · Shift+тяг зсунути кадр</span></div>`;
   document.body.appendChild(el);
-  const video = el.querySelector("video"), head = el.querySelector(".h"), bar = el.querySelector(".bar"), win = el.querySelector(".win");
-  const cropBox = el.querySelector(".crop"), vw = el.querySelector(".vw");
+  const $ = (q) => el.querySelector(q);
+  const video = $("video"), head = $(".h"), bar = $(".bar"), win = $(".win"), cropBox = $(".crop"), vw = $(".vw");
+  const spdIn = $(".spd"), spv = $(".spv");
   video.src = mediaPlaySrc(m);
   const r = div.getBoundingClientRect();
-  el.style.left = Math.min(Math.max(6, r.left + r.width / 2 - W / 2 - 6), window.innerWidth - W - 20) + "px";
+  el.style.left = Math.min(Math.max(6, r.left + r.width / 2 - W / 2 - 8), window.innerWidth - W - 24) + "px";
   el.style.top = Math.max(6, r.top - el.offsetHeight - 10) + "px";
   const paint = () => {
-    head.innerHTML = `<b>Slip</b> · тягни ← → · момент ${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} с із ${m.duration.toFixed(1)} с`;
+    const pr = c.props || {}, sc = pr.scale ?? 1;
+    head.innerHTML = `<b>${c.name || "кліп"}</b> · момент ${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} с із ${m.duration.toFixed(1)} с · зум ${sc.toFixed(2)}× · швидкість ${spd().toFixed(2)}×`;
     win.style.left = (100 * c.in / m.duration) + "%";
     win.style.width = Math.max(0.8, 100 * span() / m.duration) + "%";
-    // TSG zoom wheel: the frame box = what of the source lands in the video (fit cover, same aspect)
-    const pr = c.props || {}, sc = pr.scale ?? 1;
-    const cw = project.width || 1080, ch = project.height || 1920;
-    const fw = 1 / sc, fh = 1 / sc;
-    const left = 0.5 - fw / 2 - (pr.x || 0) / (cw * sc), top = 0.5 - fh / 2 - (pr.y || 0) / (ch * sc);
-    Object.assign(cropBox.style, { left: 100 * left + "%", top: 100 * top + "%", width: 100 * fw + "%", height: 100 * fh + "%" });
-    head.innerHTML += ` · зум ${sc.toFixed(2)}× (колесо)`;
+    const f = 1 / sc;   // what of the source lands in the video (fit cover, same aspect)
+    const left = 0.5 - f / 2 - (pr.x || 0) / (cw * sc), top = 0.5 - f / 2 - (pr.y || 0) / (ch * sc);
+    Object.assign(cropBox.style, { left: 100 * left + "%", top: 100 * top + "%", width: 100 * f + "%", height: 100 * f + "%" });
+    spdIn.value = Math.log2(spd()).toFixed(2);
+    spv.textContent = spd().toFixed(2) + "×";
   };
   const loop = () => {   // play the clip's window round and round
-    if (slipPop?.dragging) return;
+    if (slipPop?.dragging || video.paused) return;
     if (video.currentTime < c.in - 0.05 || video.currentTime >= c.in + span()) video.currentTime = c.in;
   };
   video.addEventListener("timeupdate", loop);
   video.addEventListener("loadedmetadata", () => { video.currentTime = c.in; video.play().catch(() => { }); }, { once: true });
-  // one drag = one undo step; slipClip keeps linked partners and the source bounds
+  // undo: one step per gesture (a drag, a run of wheel steps, a slider move)
+  let pending = null, pendTimer = 0;
+  const begin = () => { if (!pending) pending = JSON.stringify(project.clips); };
+  const commit = (delay = 0) => {
+    clearTimeout(pendTimer);
+    pendTimer = setTimeout(() => {
+      if (!pending) return;
+      runtime.undo.push(pending); pending = null;
+      if (runtime.undo.length > 100) runtime.undo.shift();
+      runtime.redo.length = 0;
+      scheduleSave();
+      renderInspector();
+    }, delay);
+  };
+  const changed = () => { state.dirtyTimeline = true; renderInspector(true); paint(); };
+  const locked = () => { if (isGroupLocked(c)) { toastLocked(); return true; } return false; };
+  const clampOffsets = (sc) => {
+    const mx = Math.max(0, (sc - 1) * cw / 2), my = Math.max(0, (sc - 1) * ch / 2);
+    c.props.x = Math.round(clamp(c.props.x || 0, -mx, mx));
+    c.props.y = Math.round(clamp(c.props.y || 0, -my, my));
+  };
+  const setZoom = (sc) => {
+    c.props = c.props || {};
+    const old = c.props.scale ?? 1;
+    sc = +clamp(sc, 0.5, 4).toFixed(3);
+    c.props.scale = sc;
+    c.props.x = (c.props.x || 0) * (sc / old);
+    c.props.y = (c.props.y || 0) * (sc / old);
+    clampOffsets(sc);
+  };
+  // speed in the same width: the clip keeps its place and length, the source span changes
+  const setSpeed = (s) => {
+    s = +clamp(s, 0.25, 4).toFixed(3);
+    s = Math.min(s, m.duration / c.duration);                     // the whole span must fit in the source
+    const group = withLinked([c]);
+    for (const x of group) {
+      x.props = x.props || {};
+      if (Math.abs(s - 1) < 1e-3) delete x.props.speed; else x.props.speed = s;
+      x.in = +clamp(x.in, 0, Math.max(0, m.duration - x.duration * s)).toFixed(4);
+    }
+    video.currentTime = c.in;
+  };
+  const slipTo = (target) => {   // wanted new In, in source seconds
+    const r2 = slipClip(c, (c.in - target) / spd());
+    video.currentTime = c.in;
+    return r2;
+  };
+  // drag: slip (plain) or move the frame (Shift)
   const startDrag = (e, absolute) => {
     e.preventDefault(); e.stopPropagation();
-    const probe = FableCutEdit.hasSourceTime(c) ? slipClip(c, 0) : "no source";
-    if (typeof probe === "string") { toast(probe); return; }
-    const snapshot = JSON.stringify(project.clips);
+    if (locked()) return;
+    const pan = !absolute && e.shiftKey;
+    if (!pan) {
+      const probe = FableCutEdit.hasSourceTime(c) ? slipClip(c, 0) : "no source";
+      if (typeof probe === "string") { toast(probe); return; }
+    }
+    begin();
     const group = withLinked([c]);
     const in0 = new Map(group.map((x) => [x.id, x.in]));
-    const x0 = e.clientX;
-    let changed = false;
+    const x0 = e.clientX, y0 = e.clientY;
+    c.props = c.props || {};
+    const px0 = c.props.x || 0, py0 = c.props.y || 0;
     slipPop.dragging = true;
+    const wasPlaying = !video.paused;
     video.pause();
     const apply = (ev) => {
+      if (pan) {
+        const sc = c.props.scale ?? 1;
+        const vr = vw.getBoundingClientRect();
+        c.props.x = px0 - (ev.clientX - x0) / vr.width * cw * sc;
+        c.props.y = py0 - (ev.clientY - y0) / vr.height * ch * sc;
+        clampOffsets(sc);
+        changed();
+        return;
+      }
       for (const x of group) x.in = in0.get(x.id);
-      let target;   // wanted new In, in source seconds
+      let target;
       if (absolute) {
         const br = bar.getBoundingClientRect();
         target = clamp((ev.clientX - br.left) / br.width, 0, 1) * m.duration - span() / 2;
-      } else target = c.in + (ev.clientX - x0) / state.pps * sp;   // drag right = later moment
-      const r2 = slipClip(c, (c.in - target) / sp);
-      if (typeof r2 === "number" && Math.abs(c.in - in0.get(c.id)) > 1e-6) changed = true;
-      video.currentTime = c.in;
-      paint();
-      state.dirtyTimeline = true;
+      } else target = c.in + (ev.clientX - x0) / state.pps * spd();   // drag right = later moment
+      slipTo(target);
+      changed();
       showTrimReadout(ev, `Slip ${c.in.toFixed(2)} с`);
     };
     if (absolute) apply(e);
@@ -6680,51 +6749,51 @@ function openSlipPreview(c) {
       hideTrimReadout();
       if (!slipPop) return;
       slipPop.dragging = false;
-      if (changed) {
-        runtime.undo.push(snapshot);
-        if (runtime.undo.length > 100) runtime.undo.shift();
-        runtime.redo.length = 0;
-        scheduleSave();
-        renderInspector();
-      }
-      video.play().catch(() => { });
+      commit();
+      if (wasPlaying || !pan) video.play().catch(() => { });
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   };
   video.addEventListener("pointerdown", (e) => startDrag(e, false));
-  let wheelSnap = null, wheelTimer = 0;
+  bar.addEventListener("pointerdown", (e) => startDrag(e, true));
   vw.addEventListener("wheel", (e) => {
     e.preventDefault(); e.stopPropagation();
-    if (isGroupLocked(c)) { toastLocked(); return; }
-    if (!wheelSnap) wheelSnap = JSON.stringify(project.clips);
-    c.props = c.props || {};
-    const cw = project.width || 1080, ch = project.height || 1920;
-    const old = c.props.scale ?? 1;
-    const sc = +clamp(old * Math.exp(-Math.sign(e.deltaY) * 0.03), 0.5, 4).toFixed(3);
-    // keep the offsets inside the picture so no black edges appear while scale >= 1
-    const mx = Math.max(0, (sc - 1) * cw / 2), my = Math.max(0, (sc - 1) * ch / 2);
-    c.props.scale = sc;
-    c.props.x = Math.round(clamp((c.props.x || 0) * (sc / old), -mx, mx));
-    c.props.y = Math.round(clamp((c.props.y || 0) * (sc / old), -my, my));
-    state.dirtyTimeline = true;
-    renderInspector(true);
-    paint();
-    clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => {
-      runtime.undo.push(wheelSnap); wheelSnap = null;
-      if (runtime.undo.length > 100) runtime.undo.shift();
-      runtime.redo.length = 0;
-      scheduleSave();
-      renderInspector();
-    }, 500);
+    if (locked()) return;
+    begin();
+    const dir = -Math.sign(e.deltaY || e.deltaX);
+    if (e.shiftKey) setSpeed(spd() * Math.pow(2, dir * 0.05));
+    else setZoom((c.props?.scale ?? 1) * Math.exp(dir * 0.03));
+    changed();
+    commit(500);
   }, { passive: false });
-  bar.addEventListener("pointerdown", (e) => startDrag(e, true));
+  spdIn.addEventListener("pointerdown", () => { if (!locked()) begin(); });
+  spdIn.addEventListener("input", () => { if (pending) { setSpeed(Math.pow(2, +spdIn.value)); changed(); } });
+  spdIn.addEventListener("change", () => commit());
+  const nudge = (frames) => { if (locked()) return; begin(); slipTo(c.in + frames / fps); changed(); commit(400); };
+  el.addEventListener("click", (e) => {
+    const k = e.target.closest("button")?.dataset.k;
+    if (!k) return;
+    if (k === "close") { closeSlipPreview(); return; }
+    if (k === "play") { if (video.paused) video.play().catch(() => { }); else video.pause(); return; }
+    if (k === "prev" || k === "next") { video.pause(); nudge(k === "next" ? 1 : -1); return; }
+    if (locked()) return;
+    begin();
+    if (k === "z1") { c.props = c.props || {}; c.props.scale = 1; c.props.x = 0; c.props.y = 0; }
+    if (k === "s1") setSpeed(1);
+    changed();
+    commit();
+  });
   const outside = (e) => { if (!el.contains(e.target)) closeSlipPreview(); };
-  const esc = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeSlipPreview(); } };
-  slipPop = { el, video, outside, esc, dragging: false };
+  const keys = (e) => {
+    if (e.target.closest && e.target.closest("input, textarea, [contenteditable]") && e.target !== spdIn) return;
+    if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); closeSlipPreview(); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.stopPropagation(); e.preventDefault(); video.pause(); nudge(e.key === "ArrowRight" ? 1 : -1); }
+    else if (e.key === " ") { e.stopPropagation(); e.preventDefault(); if (video.paused) video.play().catch(() => { }); else video.pause(); }
+  };
+  slipPop = { el, video, outside, esc: keys, dragging: false };
   setTimeout(() => document.addEventListener("pointerdown", outside, true), 0);
-  document.addEventListener("keydown", esc, true);
+  document.addEventListener("keydown", keys, true);
   paint();
 }
 
