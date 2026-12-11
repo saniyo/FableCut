@@ -122,6 +122,9 @@ if (!fs.existsSync(PROJECT_FILE)) {
 
 /* ── SSE clients + file watching ── */
 const sseClients = new Set();
+/* TSG: what the user is doing in the open editor (playhead, selection, tool).
+   The editor POSTs it as it changes; agents GET /api/presence. Memory only. */
+let presence = null;
 function broadcast(event = "change", data = event) {
   const payload = `event: ${event}\ndata: ${data}\n\n`;
   for (const res of sseClients) res.write(payload);
@@ -1659,6 +1662,20 @@ const server = http.createServer(async (req, res) => {
       const r = await denoiseFile(file, MEDIA_DIR, opts.amount);
       sendJSON(res, 200, { src: "/media/" + encodeURIComponent(r.name), name: r.name, duration: r.duration, channels: r.channels, cached: r.cached });
     } catch (e) { sendJSON(res, 500, { error: String(e.message || e) }); }
+    return;
+  }
+
+  /* API (TSG): presence — the open editor reports, agents read */
+  if (p === "/api/presence") {
+    if (req.method === "POST") {
+      try {
+        const b = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        presence = { ...b, at: Date.now() };
+        sendJSON(res, 200, { ok: true });
+      } catch { sendJSON(res, 400, { error: "body must be JSON" }); }
+      return;
+    }
+    sendJSON(res, 200, presence ? { ...presence, ageMs: Date.now() - presence.at } : { none: true });
     return;
   }
 

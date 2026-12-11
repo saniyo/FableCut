@@ -6148,6 +6148,7 @@ const EDIT_TOOLS = {
   roll: { key: "R", label: "Rolling edit" },
   slip: { key: "Y", label: "Slip" },
   slide: { key: "U", label: "Slide" },
+  push: { key: "P", label: "Ripple move" },   // TSG: drag a clip, everything after it follows
 };
 function setEditTool(name) {
   if (!EDIT_TOOLS[name]) return;
@@ -6331,6 +6332,29 @@ function timelinePointerDown(e) {
 }
 els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
 
+/* TSG presence: tell the server where the user is (playhead, selection, tool)
+   so the agent can see it. Sent only when something changed, at most 2×/s. */
+(function presenceReporter() {
+  let last = "";
+  setInterval(() => {
+    if (document.hidden) return;
+    const sel = selectedClips().map((c) => {
+      const m = c.mediaId ? getMedia(c.mediaId) : null;
+      return { id: c.id, name: c.name, kind: c.kind, track: c.track, start: c.start, duration: c.duration,
+        in: c.in, speed: (c.props && c.props.speed) || 1, file: m ? m.name : null, src: m ? m.src : null };
+    });
+    const under = project.clips.filter((c) => c.track && c.track[0] === "V" && c.start <= state.time && state.time < c.start + c.duration)
+      .map((c) => ({ id: c.id, name: c.name, track: c.track }));
+    const body = { time: +state.time.toFixed(3), playing: !!state.playing, tool: state.tool || "select",
+      focus: state.selId || null, selected: sel, underPlayhead: under, revision: project.revision,
+      undoDepth: runtime.undo.length, inOut: [project.inPoint ?? null, project.outPoint ?? null] };
+    const sig = JSON.stringify({ ...body, time: state.playing ? Math.round(state.time * 2) / 2 : body.time });
+    if (sig === last) return;
+    last = sig;
+    fetch("/api/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+  }, 500);
+})();
+
 els.tracksContent.addEventListener("dblclick", (e) => {
   const clipDiv = e.target.closest(".clip");
   if (!clipDiv) return;
@@ -6409,6 +6433,26 @@ function startClipGesture(e, c, mode, collapseOnClick) {
     keyframes: x.keyframes ? JSON.parse(JSON.stringify(x.keyframes)) : undefined,
   }]));
   const groupIds = new Set(group.map((x) => x.id));
+  /* TSG Ripple move (tool P, or Alt+drag): the clips after the dragged group
+     follow it by the same delta, so nothing behind gets covered and no gap opens.
+     Followers: unlocked clips on targeted lanes that start at/after the group's end
+     (with their linked partners). Dragging left stops at the previous clip. */
+  const push = mode === "move" && (state.tool === "push" || e.altKey);
+  let followers = [], minD = -Infinity;
+  if (push) {
+    const gStart = Math.min(...group.map((x) => x.start));
+    const gEnd = Math.max(...group.map((x) => x.start + x.duration));
+    followers = withLinked(project.clips.filter((x) => !groupIds.has(x.id) && x.start >= gEnd - 1e-4 &&
+      isTrackTargeted(x.track) && !isClipLocked(x))).filter((x) => !groupIds.has(x.id) && !isGroupLocked(x));
+    const moving = new Set([...groupIds, ...followers.map((x) => x.id)]);
+    const lanes = new Set([...group, ...followers].map((x) => x.track));
+    let prevEnd = 0;
+    for (const x of project.clips) if (!moving.has(x.id) && lanes.has(x.track) && x.start + x.duration <= gStart + 1e-4)
+      prevEnd = Math.max(prevEnd, x.start + x.duration);
+    minD = prevEnd - gStart;
+    for (const x of followers) groupIds.add(x.id);   // snapping ignores what moves with us
+  }
+  const followOrig = new Map(followers.map((x) => [x.id, x.start]));
   const t0 = timeAtEvent(e);
   const x0 = e.clientX, y0 = e.clientY;
   let moved = false;
@@ -6433,9 +6477,14 @@ function startClipGesture(e, c, mode, collapseOnClick) {
       // one time-delta for the whole group, clamped so nothing crosses 0
       let d = ns - orig.start;
       d = Math.max(d, -Math.min(...group.map((x) => groupOrig.get(x.id).start)));
+      if (push) d = Math.max(d, minD);
       for (const x of group) x.start = groupOrig.get(x.id).start + d;
+      if (push) {
+        for (const x of followers) x.start = +(followOrig.get(x.id) + d).toFixed(4);
+        showTrimReadout(ev, `Ripple move ${fmtTrimDelta(d)} · ${followers.length} after`);
+      }
       // Dragged clip may change track; its AV-linked partner stays on its own lane
-      const tk = trackAtEvent(ev);
+      const tk = push ? null : trackAtEvent(ev);   // ripple move keeps lanes
       if (tk) {
         const trk = TRACKS.find((t) => t.id === tk);
         if (trk && (c.kind === "audio") === (trk.kind === "audio") && !isTrackLocked(tk)) {
@@ -6474,6 +6523,7 @@ function startClipGesture(e, c, mode, collapseOnClick) {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     state.gesture = false;
+    if (push) hideTrimReadout();
     if (moved) {
       runtime.undo.push(snapshot);
       if (runtime.undo.length > 100) runtime.undo.shift();
