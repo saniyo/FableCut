@@ -538,6 +538,7 @@ const TOOLS = [
         outputs: { description: "Several files, rendered once per frame rate (up to 8 outputs per render): true = the project's checked batch outputs (project.outputs, set with setProject {outputs:[…]}), or a list like [{preset:'master'}, {preset:'youtube'}, {preset:'instagram-reels'}, {preset:'custom', width:1080, height:1080, filename:'{project}_square_{res}'}, {preset:'web', filename:'{project}_preview_{res}'}]. Outputs with the same fps share one render; the reply lists every file", anyOf: [{ type: "boolean" }, { type: "array", items: { anyOf: [{ type: "string" }, { type: "object" }] } }] },
         profile: { type: "string", description: "Encoding profile id (raw ffmpeg args, fablecut_encode_profiles) instead of a preset. With neither: project.delivery, else project.encodeProfile, else the server's default profile" },
         where: { type: "string", enum: ["auto", "tab", "headless"], description: "auto (default): an open editor tab, else headless · tab: only an open tab · headless: always a background browser, leaving the user's tab alone" },
+        engine: { type: "string", enum: ["auto", "fast", "webcodecs"], description: "Who encodes. fast: the tab sends frames and the server's ffmpeg encodes (every preset, CRF quality) · webcodecs: the browser's own H.264 encoder — the GPU of the machine the tab is on — and the server only muxes; for plain H.264 MP4 at the project's size and rate, needs a secure context (localhost or https) · auto (default): webcodecs when the tab has a hardware encoder and the output allows it, else fast" },
         wait: { type: "boolean", description: "Block until the file is written (default true)" },
         timeout: { type: "number", description: "Seconds to wait before returning the job's status instead (default 900); the export keeps running" },
         job: { type: "string", description: "Report on an export started earlier instead of starting one" },
@@ -1321,7 +1322,7 @@ function describeExportJob(j) {
         : `✗ ${o.file}: ${o.error}`).join("\n");
     }
     const rep = outs && outs[0] && outs[0].report;
-    return `Export ${j.id} done → ${file}${size}${j.result && j.result.summary ? `\n${j.result.summary}` : ""}` +
+    return `Export ${j.id} done → ${file}${size}${j.result && j.result.summary ? `\n${j.result.summary}` : ""}${j.result && j.result.engineNote ? `\n${j.result.engineNote}` : ""}` +
       `${rep ? `\n${rep.ok ? "Checks passed" : "CHECK"}: ${rep.line}` : ""}\nServed at ${BASE}${j.src}`;
   }
   if (j.status === "failed" || j.status === "cancelled") return `Export ${j.id} ${j.status}: ${j.error || "no reason given"}`;
@@ -1627,7 +1628,7 @@ async function exportTool(args) {
     if (args.name != null && typeof args.name !== "string") throw new Error("name is a string: the file's name, without the extension");
     const name = args.name?.trim() || undefined;
     if (name && args.outputs) throw new Error("name goes with one file, not with outputs (give each output its own filename)");
-    const r = await apiJSON("POST", "/api/export/request", { range: args.range, profile: args.profile, preset: args.preset, delivery: args.delivery, outputs: args.outputs, name, where: args.where || "auto" });
+    const r = await apiJSON("POST", "/api/export/request", { range: args.range, profile: args.profile, preset: args.preset, delivery: args.delivery, outputs: args.outputs, name, where: args.where || "auto", engine: args.engine });
     if (r.status !== 200) throw new Error(r.body?.error || `export request failed (${r.status})`);
     job = r.body;
     // the credits of the timeline this job renders, kept with the job for later polls

@@ -713,7 +713,17 @@ const exportJobs = createExportJobs({
   url: (id) => `http://localhost:${PORT}/?exportJob=${encodeURIComponent(id)}`,
   // a transcription's headless browser keeps its profile, so the speech model is downloaded once
   keepProfile: (kind) => kind === "transcribe" ? path.join(ANALYSIS_DIR, "browser-profile") : null,
-  broadcast,
+  // TSG: an export goes to the tabs that said they have a video encoder (EventSource ?enc=1) when
+  // there are any, so a tab that could only send frames to the server does not take it first
+  broadcast: (ev, data) => {
+    if (ev === "export") {
+      let t = null;
+      try { t = JSON.parse(data); } catch {}
+      const able = t && (t.kind || "export") === "export" && t.engine !== "fast" ? [...sseClients].filter((r) => r.fcEncoder) : [];
+      if (able.length) { for (const r of able) r.write(`event: export\ndata: ${data}\n\n`); return; }
+    }
+    broadcast(ev, data);
+  },
   editors: () => sseClients.size,
 });
 
@@ -771,7 +781,8 @@ const server = http.createServer(async (req, res) => {
   const p = decodeURIComponent(url.pathname);
   // TSG: what each connection is doing right now (GET /api/debug/requests) — a browser keeps only
   // six connections to a server, so a stuck editor is usually six long requests
-  inflight.set(res, { url: req.url.slice(0, 120), since: Date.now(), port: req.socket.remotePort, range: req.headers.range || null });
+  inflight.set(res, { url: req.url.slice(0, 120), since: Date.now(), port: req.socket.remotePort, range: req.headers.range || null,
+    host: req.headers.host || null, ua: (String(req.headers["user-agent"] || "").match(/(Edg|HeadlessChrome|Chrome|Firefox)\/\d+/g) || []).join(" ") });
   res.on("close", () => inflight.delete(res));
   if (p === "/api/debug/requests") {
     const now = Date.now();
@@ -1322,7 +1333,7 @@ const server = http.createServer(async (req, res) => {
       if (opts.name != null && typeof opts.name !== "string") { sendJSON(res, 400, { error: "name is a string" }); return; }
       const name = opts.name?.trim() || null;   // blank = the default name
       if (name && deliveries) { sendJSON(res, 400, { error: "name goes with one file, not with outputs (give each output its own filename)" }); return; }
-      const job = exportJobs.request({ range: opts.range, profile: opts.profile, delivery: deliveries ? null : delivery, deliveries, name, where: opts.where, revision, project: projects.peekActive() });
+      const job = exportJobs.request({ range: opts.range, profile: opts.profile, delivery: deliveries ? null : delivery, deliveries, name, where: opts.where, engine: opts.engine, revision, project: projects.peekActive() });
       sendJSON(res, 200, deliveries ? { ...job, delivery: `${deliveries.length} outputs from one render`, notes: outNotes }
         : delivery ? { ...job, delivery: Delivery.describe(delivery), notes } : job);
     } catch (e) {
@@ -1761,6 +1772,7 @@ const server = http.createServer(async (req, res) => {
       Connection: "keep-alive",
     });
     res.write("data: hello\n\n");
+    res.fcEncoder = url.searchParams.get("enc") === "1";   // TSG: this tab can encode video itself
     sseClients.add(res);
     req.on("close", () => sseClients.delete(res));
     return;

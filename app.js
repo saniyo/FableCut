@@ -1775,7 +1775,7 @@ function projectJSONHere() {
   return out;
 }
 function listenSSE() {
-  const es = new EventSource("/api/events");
+  const es = new EventSource("/api/events" + (typeof VideoEncoder === "function" ? "?enc=1" : ""));   // TSG: enc = this tab can encode video (exports go to such tabs first)
   // Named events: "change" = project/media/library; "profiles" = encoding-profiles.json only
   es.addEventListener("change", () => { noteActivity(); syncFromServer(); scheduleOfflineCheck(); });
   es.addEventListener("proxy", (e) => onProxyEvent(e.data));
@@ -6408,7 +6408,8 @@ els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
       .map((c) => ({ id: c.id, name: c.name, track: c.track }));
     const body = { time: +state.time.toFixed(3), playing: !!state.playing, tool: state.tool || "select",
       focus: state.selId || null, selected: sel, underPlayhead: under, revision: project.revision,
-      undoDepth: runtime.undo.length, inOut: [project.inPoint ?? null, project.outPoint ?? null] };
+      undoDepth: runtime.undo.length, inOut: [project.inPoint ?? null, project.outPoint ?? null],
+      caps: { origin: location.origin, secure: isSecureContext, webCodecs: !!state.webCodecs } };
     const sig = JSON.stringify({ ...body, time: state.playing ? Math.round(state.time * 2) / 2 : body.time });
     if (sig === last) return;
     last = sig;
@@ -18979,7 +18980,7 @@ async function fastExport(opts = {}) {
     const outs = end.outputs || [{ file: decodeURIComponent(end.src.split("/").pop()), ok: true, src: end.src }];
     // what each output was asked to be, beside what came out
     result = { outputs: outs.map((o, i) => ({ ...o, ...(begin.outputs && begin.outputs[i] ? { summary: begin.outputs[i].summary, notes: begin.outputs[i].notes } : {}) })) };
-    if (job) await reportExportJob(job, { status: "done", src: end.src, ...(delivery ? { result: { summary: begin.summary, notes: begin.notes || [], outputs: result.outputs } } : {}) }, true);
+    if (job) await reportExportJob(job, { status: "done", src: end.src, ...(delivery ? { result: { summary: begin.summary, notes: begin.notes || [], outputs: result.outputs, ...(opts.engineNote ? { engineNote: opts.engineNote } : {}) } } : {}) }, true);
     else if (opts.silent) { /* the queue lists the files */ }
     else if (delivery && result.outputs[0]) {
       const o = result.outputs[0];
@@ -19298,7 +19299,14 @@ async function runHeldJob(ticket, fail) {
         await reportExportJob(ticket.id, { status: "done", src: ok.src, result: { outputs: all } }, true);
       }
     } else {
-      const res = await fastExport(want ? { job: ticket.id, delivery: normalizeDelivery(want).spec, name: ticket.name || null } : { job: ticket.id, profile: ticket.profile, name: ticket.name || null });
+      // TSG: the browser's own H.264 encoder (this machine's GPU) when the job and this tab allow it
+      const spec = want ? normalizeDelivery(want).spec : null, eng = ticket.engine || "auto";
+      const plan = eng === "fast" ? null : await webCodecsJobPlan(spec, eng);
+      if (eng === "webcodecs" && !plan.ok) return fail("engine webcodecs cannot run in this tab: " + plan.why);
+      const res = plan && plan.ok
+        ? await webCodecsExport(ticket.name || deliveryFileName(spec).replace(/\.[a-z0-9]{2,4}$/i, ""), { job: ticket.id, ...plan.opts })
+        : await fastExport(want ? { job: ticket.id, delivery: spec, name: ticket.name || null, engineNote: plan ? "Encoded by the server's ffmpeg, not in the browser: " + plan.why : null }
+          : { job: ticket.id, profile: ticket.profile, name: ticket.name || null });
       // another export took the tab while this job was getting ready: say so rather than leave it running
       if (res?.busy) return fail(res.error);
     }
@@ -19591,13 +19599,54 @@ function waitEncodeQueue(encoder, max = 2, { signal, getError } = {}) {
     tick();
   });
 }
-async function webCodecsExport(name) {
-  if (exportBusy()) return;
+/* TSG: can an agent's export job be encoded here, by the browser's own H.264 encoder (the GPU of
+   the machine this tab is on) instead of JPEG frames sent to the server's ffmpeg? Yes when the
+   output is plain H.264 in MP4 at the project's own size and rate and the tab has an encoder.
+   "auto" takes it only with a hardware encoder: a software one is no better than the server's. */
+async function webCodecsJobPlan(spec, engine) {
+  const no = (why) => ({ ok: false, why });
+  if (!spec) return no("the job uses a raw encoding profile, not a delivery preset");
+  const w = Math.max(2, project.width | 0 || 1280), h = Math.max(2, project.height | 0 || 720), fps = projectFps();
+  const v = spec.video || {}, au = spec.audio || {}, fr = deliveryFrame(spec);
+  if (spec.container !== "mp4") return no(`the output is .${spec.container}, and the browser's stream is muxed to MP4`);
+  if (v.codec !== "h264") return no(`the output is ${v.codec}, and the browser encodes H.264`);
+  if (fr.outW !== w || fr.outH !== h) return no(`the output is ${fr.outW}×${fr.outH} and the project ${w}×${h} (the browser encodes the project's own size)`);
+  if (spec.fps && Math.abs(spec.fps - fps) > 0.001) return no(`the output is ${spec.fps} fps and the project ${fps}`);
+  if (spec.color && spec.color !== "bt709") return no(`the output's colour is ${spec.color}`);
+  if (v.pixFmt && v.pixFmt !== "yuv420p") return no(`the output's pixel format is ${v.pixFmt}`);
+  if (au.codec && au.codec !== "none" && au.codec !== "aac") return no(`the output's audio is ${au.codec}`);
+  if (spec.metadata && Object.keys(spec.metadata).length) return no("the output carries metadata tags");
+  if (getExportFrame()) return no("the project has an export frame");
+  if (typeof VideoEncoder !== "function") {
+    return no(isSecureContext ? "this browser has no WebCodecs video encoder"
+      : `this page (${location.origin}) is not a secure context, so the browser hides its video encoder: open the editor at http://localhost:${location.port || 80} or over https, or allow this address in chrome://flags/#unsafely-treat-insecure-origin-as-secure`);
+  }
+  await detectWebCodecs();
+  if (!state.webCodecs) return no("this browser's encoder refuses H.264 at this size");
+  const bitrate = Math.round(1000 * (v.bitrate || v.maxrate || 0)) || webCodecsBitrate(w, h, fps);
+  let hardware = false;
+  try {
+    hardware = !!(await VideoEncoder.isConfigSupported({ codec: webCodecsAvcCodec(), width: w, height: h, bitrate, framerate: fps,
+      avc: { format: "annexb" }, latencyMode: "quality", hardwareAcceleration: "prefer-hardware" })).supported;
+  } catch { }
+  if (!hardware && engine !== "webcodecs") return no("this browser has no hardware H.264 encoder for this size");
+  return { ok: true, opts: { bitrate, hardware, audio: au.codec !== "none", keyEvery: v.keyint > 0 ? v.keyint * fps : 0,
+    summary: `H.264 ${w}×${h} @ ${fps} fps, ${(bitrate / 1e6).toFixed(1)} Mb/s target — encoded in the browser (${hardware ? "hardware" : "software"} encoder), muxed by the server` } };
+}
+async function webCodecsExport(name, opts = {}) {
+  const job = opts.job || null;   // TSG: an agent's export job runs on this engine too (runHeldJob)
+  const taken = () => (job ? { error: "an export is already running in this tab", busy: true } : undefined);
+  if (exportBusy()) return taken();
   exportStarting = true;
   try { await detectWebCodecs(); } finally { exportStarting = false; }
-  if (state.exporting) return;
+  if (state.exporting) return taken();
   // no encoder: the recorder takes over at once, so nothing slips in between
-  if (!state.webCodecs) { startExport(name); return; }
+  if (!state.webCodecs) {
+    if (!job) { startExport(name); return; }
+    const error = "this tab has no H.264 encoder (WebCodecs)";
+    await reportExportJob(job, { status: "failed", error }, true);
+    return { error };
+  }
   pause();
   state.exporting = true; state.rendering = true; renderCancelled = false;
   exportAbort = new AbortController();
@@ -19608,15 +19657,15 @@ async function webCodecsExport(name) {
   restoreExportVideoState();
   const { start: t0, end: t1, frames } = beginExportWindow();
   const fps = projectFps();
-  const keyEvery = Math.max(1, Math.round(fps * 2));
+  const keyEvery = Math.max(1, Math.round(opts.keyEvery || fps * 2));
   let sessId = null;
   let encoder = null;
   let uploadError = null;
   const setError = (err) => { if (!uploadError) uploadError = err; };
-  let up = null, watch = null;
+  let up = null, watch = null, result = null;
   try {
     els.exportTitle.textContent = "Mixing audio…";
-    const wav = await renderAudioMix(t0, t1);   // has its own watchdog
+    const wav = opts.audio === false ? null : await renderAudioMix(t0, t1);   // has its own watchdog
     if (renderCancelled) throw new Error("cancelled");
     watch = exportWatchdog(frames / fps, setError);
 
@@ -19649,7 +19698,7 @@ async function webCodecsExport(name) {
       els.preview.height = h;
     }
     const codec = webCodecsAvcCodec();
-    const bitrate = webCodecsBitrate(w, h, fps);
+    const bitrate = opts.bitrate || webCodecsBitrate(w, h, fps);
     const bitrateMode = getSetting("webCodecsBitrateMode") === "constant" ? "constant" : "variable";
     encoder = new VideoEncoder({
       output: (chunk) => {
@@ -19664,6 +19713,7 @@ async function webCodecsExport(name) {
       codec, width: w, height: h, bitrate, bitrateMode, framerate: fps,
       avc: { format: "annexb" },
       latencyMode: "quality",
+      ...(opts.hardware ? { hardwareAcceleration: "prefer-hardware" } : {}),
     });
     await watch.guard(loadProjectFonts());
     resetExportCanvases();
@@ -19706,6 +19756,7 @@ async function webCodecsExport(name) {
       const pct = ((f + 1) / frames) * 100;
       els.exportProgress.style.width = pct.toFixed(1) + "%";
       els.exportTitle.textContent = `Encoding… ${pct.toFixed(0)}%`;
+      if (job) reportExportJob(job, { progress: 0.97 * (f + 1) / frames });
     }
     els.exportTitle.textContent = "Finishing…";
     await watch.guard(encoder.flush());
@@ -19716,15 +19767,21 @@ async function webCodecsExport(name) {
     encoder = null;
     const end = await fetch("/api/export/end?id=" + sessId, { method: "POST", signal }).then((r) => r.json());
     if (!end.src) throw new Error(end.error || "mux failed");
-    const a = document.createElement("a");
-    a.href = end.src;
-    a.download = decodeURIComponent(end.src.split("/").pop());
-    a.click();
+    result = { outputs: [{ file: decodeURIComponent(end.src.split("/").pop()), ok: true, src: end.src }] };
+    if (job) await reportExportJob(job, { status: "done", src: end.src, result: { summary: opts.summary || "", notes: opts.notes || [], outputs: result.outputs } }, true);
+    else {
+      const a = document.createElement("a");
+      a.href = end.src;
+      a.download = decodeURIComponent(end.src.split("/").pop());
+      a.click();
+    }
   } catch (e) {
     try { encoder?.close(); } catch { }
     if (sessId) fetch("/api/export/end?id=" + sessId + "&discard=1", { method: "POST" }).catch(() => { });
     const msg = e?.name === "AbortError" ? "cancelled" : String(e.message || e);
-    if (msg !== "cancelled") alert("Export failed: " + msg);
+    result = { error: msg, cancelled: msg === "cancelled" };
+    if (job) await reportExportJob(job, { status: "failed", error: msg }, true);
+    else if (msg !== "cancelled") alert("Export failed: " + msg);
   } finally {
     watch?.stop();
     try { exportAbort?.abort(); } catch { }   // over: steps still waiting on this export stop too
@@ -19738,6 +19795,7 @@ async function webCodecsExport(name) {
     els.exportNote.textContent = "Rendering your sequence in real time. Keep this tab focused.";
     if (runtime.pendingSync) syncFromServer();
   }
+  return result;
 }
 
 /* ── Realtime export (MediaRecorder offline / unsupported fallback) ── */
