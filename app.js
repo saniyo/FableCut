@@ -6616,11 +6616,14 @@ function openSlipPreview(c) {
     border: "1px solid #7a5cff", borderRadius: "10px", boxShadow: "0 8px 30px rgba(0,0,0,.6)", userSelect: "none",
     touchAction: "none", font: "11px/1.3 system-ui,sans-serif", color: "#ddd" });
   el.innerHTML = `<div class="h" style="margin-bottom:4px"></div>`
-    + `<video muted playsinline preload="auto" style="width:100%;height:${H}px;object-fit:cover;border-radius:6px;background:#000;cursor:ew-resize"></video>`
+    + `<div class="vw" style="position:relative;height:${H}px;border-radius:6px;overflow:hidden;background:#000">`
+    + `<video muted playsinline preload="auto" style="width:100%;height:100%;object-fit:cover;cursor:ew-resize"></video>`
+    + `<div class="crop" style="position:absolute;border:2px solid #ffcc33;box-shadow:0 0 0 999px rgba(0,0,0,.45);pointer-events:none"></div></div>`
     + `<div class="bar" style="position:relative;height:14px;margin-top:5px;background:#2a2a33;border-radius:4px;cursor:pointer">`
     + `<div class="win" style="position:absolute;top:0;bottom:0;background:#7a5cff;border-radius:4px"></div></div>`;
   document.body.appendChild(el);
   const video = el.querySelector("video"), head = el.querySelector(".h"), bar = el.querySelector(".bar"), win = el.querySelector(".win");
+  const cropBox = el.querySelector(".crop"), vw = el.querySelector(".vw");
   video.src = mediaPlaySrc(m);
   const r = div.getBoundingClientRect();
   el.style.left = Math.min(Math.max(6, r.left + r.width / 2 - W / 2 - 6), window.innerWidth - W - 20) + "px";
@@ -6629,6 +6632,13 @@ function openSlipPreview(c) {
     head.innerHTML = `<b>Slip</b> · тягни ← → · момент ${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} с із ${m.duration.toFixed(1)} с`;
     win.style.left = (100 * c.in / m.duration) + "%";
     win.style.width = Math.max(0.8, 100 * span() / m.duration) + "%";
+    // TSG zoom wheel: the frame box = what of the source lands in the video (fit cover, same aspect)
+    const pr = c.props || {}, sc = pr.scale ?? 1;
+    const cw = project.width || 1080, ch = project.height || 1920;
+    const fw = 1 / sc, fh = 1 / sc;
+    const left = 0.5 - fw / 2 - (pr.x || 0) / (cw * sc), top = 0.5 - fh / 2 - (pr.y || 0) / (ch * sc);
+    Object.assign(cropBox.style, { left: 100 * left + "%", top: 100 * top + "%", width: 100 * fw + "%", height: 100 * fh + "%" });
+    head.innerHTML += ` · зум ${sc.toFixed(2)}× (колесо)`;
   };
   const loop = () => {   // play the clip's window round and round
     if (slipPop?.dragging) return;
@@ -6683,6 +6693,32 @@ function openSlipPreview(c) {
     window.addEventListener("pointerup", onUp);
   };
   video.addEventListener("pointerdown", (e) => startDrag(e, false));
+  let wheelSnap = null, wheelTimer = 0;
+  vw.addEventListener("wheel", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (isGroupLocked(c)) { toastLocked(); return; }
+    if (!wheelSnap) wheelSnap = JSON.stringify(project.clips);
+    c.props = c.props || {};
+    const cw = project.width || 1080, ch = project.height || 1920;
+    const old = c.props.scale ?? 1;
+    const sc = +clamp(old * Math.exp(-Math.sign(e.deltaY) * 0.03), 0.5, 4).toFixed(3);
+    // keep the offsets inside the picture so no black edges appear while scale >= 1
+    const mx = Math.max(0, (sc - 1) * cw / 2), my = Math.max(0, (sc - 1) * ch / 2);
+    c.props.scale = sc;
+    c.props.x = Math.round(clamp((c.props.x || 0) * (sc / old), -mx, mx));
+    c.props.y = Math.round(clamp((c.props.y || 0) * (sc / old), -my, my));
+    state.dirtyTimeline = true;
+    renderInspector(true);
+    paint();
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => {
+      runtime.undo.push(wheelSnap); wheelSnap = null;
+      if (runtime.undo.length > 100) runtime.undo.shift();
+      runtime.redo.length = 0;
+      scheduleSave();
+      renderInspector();
+    }, 500);
+  }, { passive: false });
   bar.addEventListener("pointerdown", (e) => startDrag(e, true));
   const outside = (e) => { if (!el.contains(e.target)) closeSlipPreview(); };
   const esc = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeSlipPreview(); } };
