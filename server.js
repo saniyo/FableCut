@@ -700,7 +700,18 @@ function serveFile(req, res, filePath) {
       extra["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
       extra["X-Content-Type-Options"] = "nosniff";
     }
-    const range = req.headers.range;
+    /* TSG: validators so the browser keeps footage in its cache across reloads
+       and only asks "still the same?" (304) instead of downloading it again. */
+    const etag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+    extra["ETag"] = etag;
+    extra["Last-Modified"] = st.mtime.toUTCString();
+    extra["Cache-Control"] = "no-cache";
+    const inm = req.headers["if-none-match"];
+    if (inm && inm.split(",").some((t) => t.trim() === etag)) {
+      res.writeHead(304, extra); res.end(); return;
+    }
+    const ifRange = req.headers["if-range"];
+    const range = ifRange && ifRange !== etag && ifRange !== extra["Last-Modified"] ? null : req.headers.range;
     if (range) {
       const m = /bytes=(\d*)-(\d*)/.exec(range);
       let start = m && m[1] ? parseInt(m[1]) : 0;
@@ -715,7 +726,7 @@ function serveFile(req, res, filePath) {
     } else {
       res.writeHead(200, {
         "Content-Type": type, "Content-Length": st.size,
-        "Accept-Ranges": "bytes", "Cache-Control": "no-cache", ...extra,
+        "Accept-Ranges": "bytes", ...extra,
       });
       fs.createReadStream(filePath).pipe(res);
     }
