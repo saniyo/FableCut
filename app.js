@@ -3145,12 +3145,13 @@ function mediaPlaySrc(m) {
   return p ? p.src : m.src;
 }
 /** Switch every player to the original files and wait until they can draw (export, still renders). */
-async function useOriginalPlayers() {
+async function useOriginalPlayers(t = state.time) {
   runtime.forceOriginals = true;
   const waits = [];
   for (const c of mediaClips()) {
     if (c.kind !== "video" || !clipRenders(c)) continue;
-    const el = getClipEl(c);
+    // TSG: only the clips at t get their original now; the others load when their turn comes
+    const el = clipElAt(c, t, { ahead: EXPORT_PREFETCH_S, behind: 0, idle: 0 });
     if (el) waits.push(waitMediaEl(el));
   }
   await Promise.all(waits);
@@ -8974,9 +8975,10 @@ function getClipEl(c) {
   const src = c.kind === "video" ? mediaPlaySrc(m) : m && m.src;
   // The clip now plays another file (noise reduction or undoing it, a relink, proxies on / off): rebuild.
   if (el && m && el._fcSrc !== src) { releaseClipEl(c.id); el = null; }
-  if (el) return el;
+  if (el) { el._fcUsedAt = performance.now(); return el; }
   if (!m) return null;
   el = document.createElement(c.kind === "audio" ? "audio" : "video");
+  el._fcUsedAt = performance.now();
   el.preload = "auto"; el.src = src; el.playsInline = true;
   el._fcSrc = src;
   // a proxy is smaller than the original: fit "none" (native pixels) scales it back up
@@ -8984,6 +8986,32 @@ function getClipEl(c) {
   runtime.clipEls.set(c.id, el);
   hookAudio(c, el);
   return el;
+}
+/* TSG: lazy players. A browser keeps at most six connections to one server and a <video> holds
+   one for as long as its file is loading, so a timeline of dozens of clips, one player each,
+   starved itself and everything else (saves, the live channel, an export's uploads): over a
+   slow link nothing loaded, and an export failed with "presented frame timeout". Players now
+   exist only for the clips near the time being shown or rendered; the rest are released. */
+const PLAYER_AHEAD_S = 3, PLAYER_BEHIND_S = 1, PLAYER_LOADING_MAX = 3, PLAYER_IDLE_MS = 3000;
+function playersLoading() {
+  let n = 0;
+  for (const el of runtime.clipEls.values()) if (el.tagName === "VIDEO" && el.networkState === 2) n++;
+  return n;
+}
+/** The clip's player as wanted at timeline time t: always for a clip on screen at t; for one
+ *  coming up (within `ahead`) or just past (within `behind`) while there is room to load it;
+ *  a far clip's player is released once nobody has asked for it for `idle` ms. */
+function clipElAt(c, t, { ahead = PLAYER_AHEAD_S, behind = PLAYER_BEHIND_S, idle = PLAYER_IDLE_MS } = {}) {
+  if (c.kind !== "video" || activeAt(c, t)) return getClipEl(c);
+  const have = runtime.clipEls.get(c.id);
+  if (c.start <= t + ahead && clipEnd(c) >= t - behind) {
+    if (have || playersLoading() < PLAYER_LOADING_MAX) return getClipEl(c);
+    return null;
+  }
+  if (!have) return null;
+  // a selection's handles or a tracking pass may still be using it: let it go only when idle
+  if (performance.now() - (have._fcUsedAt || 0) >= idle) { releaseClipEl(c.id); return null; }
+  return have;
 }
 function releaseClipEl(id) {
   stopLateVoice(id);   // a sound it was still playing late goes with it
@@ -11787,7 +11815,11 @@ function syncMedia(from = null) {
   const prefetchTl = VIDEO_PREFETCH_SEC * Math.max(rate, 1);
   for (const c of mediaClips()) {
     if (c.kind === "text" || c.kind === "image" || c.kind === "svg" || c.kind === "adjust") continue;
-    const el = getClipEl(c); if (!el) continue;
+    // TSG: players only near the playhead (while a render holds the originals, none are made here)
+    const el = c.kind !== "video" ? getClipEl(c)
+      : runtime.forceOriginals ? runtime.clipEls.get(c.id)
+        : clipElAt(c, t, { ahead: Math.max(PLAYER_AHEAD_S, prefetchTl), behind: reversing ? PLAYER_AHEAD_S : PLAYER_BEHIND_S });
+    if (!el) continue;
     const enabled = clipRenders(c);
     const mt = mediaTimeAt(c, t);
     if (state.playing && !reversing && enabled && activeAt(c, t)) {
@@ -18274,6 +18306,13 @@ function hardSeekVideo(el, mt, attempt = 0, shown = el._fcPresentedTime, signal 
           // Last try: the seek finished on mt with the frame's data loaded, so the element holds
           // that frame even though no callback reported it. Better than failing the whole export.
           if (el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - mt) < 0.002) { notePresented(el, mt); res(); return; }
+          // TSG: say what the player was doing, so a failed export can be understood from its message
+          try {
+            const name = decodeURIComponent((el.currentSrc || el._fcSrc || "").split("/").pop() || "?");
+            err.message += ` (${name} @ ${mt.toFixed(2)} s: at ${el.currentTime.toFixed(2)} s, readyState ${el.readyState}, `
+              + `${el.seeking ? "still seeking" : "seek done"}, network ${el.networkState}, ${playersLoading()} player(s) loading, `
+              + `${tabHidden() ? "tab hidden" : "tab visible"}${el.error ? ", media error " + el.error.code : ""})`;
+          } catch { }
           rej(err);
         });
     };
@@ -18297,7 +18336,14 @@ function hardSeekVideo(el, mt, attempt = 0, shown = el._fcPresentedTime, signal 
     };
     // Chrome slows a hidden tab's decoding: re-seeking on a short timeout would restart a seek
     // that is still on its way, so wait longer for it there
-    const tm = setTimeout(done, tabHidden() ? 10000 : 1500);
+    // TSG: over a slow link the seek is still fetching its data when the timeout comes; starting
+    // it again would only start the fetch again, so a seek on its way is waited for (up to 40 s)
+    const seekT0 = performance.now();
+    const arm = () => setTimeout(() => {
+      if ((el.seeking || el.readyState < 2) && !el.error && !(signal && signal.aborted) && performance.now() - seekT0 < 40000) { tm = arm(); return; }
+      done();
+    }, tabHidden() ? 10000 : 1500);
+    let tm = arm();
     el.addEventListener("seeked", done);
     if (signal) signal.addEventListener("abort", done);
     try {
@@ -18403,7 +18449,7 @@ function prefetchExportVideos(t) {
     if (c.kind !== "video" || !clipRenders(c)) continue;
     if (activeAt(c, t)) continue;
     if (c.start > t + EXPORT_PREFETCH_S || clipEnd(c) <= t) continue;
-    const el = getClipEl(c);
+    const el = clipElAt(c, t, { ahead: EXPORT_PREFETCH_S, behind: 0, idle: 0 });
     if (!el) continue;
     const mt = mediaTimeAt(c, Math.max(t, c.start));
     if (Math.abs(el.currentTime - mt) < 0.08) continue;
@@ -18589,7 +18635,8 @@ async function seekVideosTo(t, { queueBusy } = {}) {
     if (c.kind !== "video") continue;
     if (!clipRenders(c)) continue;
     if (decoded.has(c.id)) continue;
-    const el = getClipEl(c); if (!el) continue;
+    // TSG: a player for what is on screen now or about to be; a clip already past frees its connection
+    const el = clipElAt(c, t, { ahead: EXPORT_PREFETCH_S, behind: 0, idle: 0 }); if (!el) continue;
     if (!activeAt(c, t)) {
       if (!el.paused) el.pause();
       if (el._fcPrevMuted != null) {
@@ -18831,7 +18878,7 @@ async function fastExport(opts = {}) {
     await watch.guard(loadProjectFonts());
     resetExportCanvases();
     await watch.guard(armExportCors());
-    await watch.guard(useOriginalPlayers());   // proxies are for editing — export reads the originals
+    await watch.guard(useOriginalPlayers(exportRange().start));   // proxies are for editing — export reads the originals
     exportDecodeBegin();
     // JPEG off the compositor thread: snapshot is sync, encode/upload run ahead
     // under backpressure. Awaiting toBlob every frame was slower than ffmpeg.
@@ -19362,7 +19409,7 @@ async function runTrackJob(ticket, fail) {
    stays where it is. */
 async function renderStillAt(t) {
   if (!runtime.forceOriginals) {   // measured and shown to agents as export renders it: the originals
-    await useOriginalPlayers();
+    await useOriginalPlayers(t);
     try { return await renderStillAt(t); } finally { releaseOriginalPlayers(); }
   }
   const waits = [];
@@ -19400,7 +19447,7 @@ async function runScopesJob(ticket, fail) {
     runtime.maskCapture = kClip ? { id: kClip.id } : null;
     runtime.maskView = null;
     // the matte below re-grades the captured original — keep the originals loaded until then
-    if (!runtime.forceOriginals) { await useOriginalPlayers(); heldOriginals = true; }
+    if (!runtime.forceOriginals) { await useOriginalPlayers(t); heldOriginals = true; }
     try { await renderStillAt(t); } finally { runtime.matte = shown; runtime.maskView = view; }
     const kcap = runtime.maskCapture;
     runtime.maskCapture = null;
@@ -19602,7 +19649,7 @@ async function webCodecsExport(name) {
     await watch.guard(loadProjectFonts());
     resetExportCanvases();
     await watch.guard(armExportCors());
-    await watch.guard(useOriginalPlayers());   // proxies are for editing — export reads the originals
+    await watch.guard(useOriginalPlayers(exportRange().start));   // proxies are for editing — export reads the originals
     exportDecodeBegin();
 
     for (let f = 0; f < frames; f++) {

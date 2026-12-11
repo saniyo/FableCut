@@ -260,6 +260,7 @@ function loadSeek(over = {}) {
     clipRenders: () => true, activeAt: () => true,
     exportDecodeFrame: () => new Promise((r) => { finishDecode = r; }),
     getClipEl: () => ({ readyState: 4, paused: true, currentTime: 0, pause() { } }),
+    clipElAt: () => ({ readyState: 4, paused: true, currentTime: 0, pause() { } }), EXPORT_PREFETCH_S: 1.25,   // lazy players: the seek asks for a clip's player at t
     mediaTimeAt: (c, t) => t, clamp: (v, a, b) => Math.min(b, Math.max(a, v)), kfChannel: (c, k, l, d) => d, clipSpeed: () => 1,
     presentedClose: () => false, muteClipChain() { }, videoRangeBuffered: () => false,
     playAdvanceVideo: async () => { moved.push("play"); }, hardSeekVideo: async () => { moved.push("seek"); },
