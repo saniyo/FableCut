@@ -222,6 +222,20 @@ function withInputColor(profile, inMatrix) {
 /* The single export pass. Fast export sends JPEG image2pipe by default;
    `pixelFormat: "rgba"` is uncompressed canvas frames. Audio mix is on disk
    before spawn. */
+/* TSG: newer ffmpeg builds take -thread_queue_size only as an output (muxer)
+   option; as an input option it aborts the export. Ask the ffmpeg on PATH once. */
+let _inQueueOk = null;
+function inputQueue(n) {
+  if (_inQueueOk === null) {
+    try {
+      const r = require("child_process").spawnSync("ffmpeg", ["-hide_banner", "-v", "error", "-thread_queue_size", "8",
+        "-f", "lavfi", "-i", "nullsrc=s=16x16:d=0.04", "-f", "null", "-"], { timeout: 15000 });
+      _inQueueOk = r.status === 0;
+    } catch { _inQueueOk = false; }
+  }
+  return _inQueueOk ? ["-thread_queue_size", String(n)] : [];
+}
+
 function buildExportArgs(profile, { fps, wavPath, outPath, pixelFormat, width, height } = {}) {
   const args = ["-y", "-hide_banner"];
   const raw = pixelFormat === "rgba";
@@ -229,13 +243,13 @@ function buildExportArgs(profile, { fps, wavPath, outPath, pixelFormat, width, h
     const w = Math.max(2, width | 0), h = Math.max(2, height | 0);
     // Small queue: each raw frame is width×height×4 bytes (1080p ≈ 8 MiB).
     args.push(
-      "-thread_queue_size", "8",
+      ...inputQueue(8),
       "-f", "rawvideo", "-pix_fmt", "rgba",
       "-s", `${w}x${h}`, "-framerate", String(fps), "-i", "-",
     );
   } else {
     args.push(
-      "-thread_queue_size", "64",
+      ...inputQueue(64),
       "-f", "image2pipe", "-framerate", String(fps), "-c:v", "mjpeg", "-i", "-",
     );
   }

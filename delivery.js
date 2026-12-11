@@ -35,6 +35,21 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
+  /* TSG: newer ffmpeg builds take -thread_queue_size only as an output (muxer)
+     option; as an input option it aborts the export. Ask the ffmpeg on PATH once
+     (server side only — the browser never builds ffmpeg args). */
+  let inQueueOk = null;
+  function inputQueue(n) {
+    if (inQueueOk === null) {
+      try {
+        const r = require("child_process").spawnSync("ffmpeg", ["-hide_banner", "-v", "error", "-thread_queue_size", "8",
+          "-f", "lavfi", "-i", "nullsrc=s=16x16:d=0.04", "-f", "null", "-"], { timeout: 15000 });
+        inQueueOk = r.status === 0;
+      } catch { inQueueOk = false; }
+    }
+    return inQueueOk ? ["-thread_queue_size", String(n)] : [];
+  }
+
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const num = (v, d) => (v != null && v !== "" && Number.isFinite(+v) ? +v : d);
   const even = (v) => Math.max(2, Math.round(v / 2) * 2);
@@ -514,9 +529,9 @@
     // PNG and raw RGBA both arrive as full-range RGB
     const rgb = rgba || png;
     if (o.dry) args.push("-f", "lavfi", "-i", `color=c=black:s=${o.canvasW}x${o.canvasH}:r=${rate}:d=0.1,format=${rgb ? "rgba" : "yuvj420p"}`);
-    else if (png) args.push("-thread_queue_size", "64", "-f", "image2pipe", "-framerate", rate, "-c:v", "png", "-i", "-");
-    else if (rgba) args.push("-thread_queue_size", "8", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.canvasW}x${o.canvasH}`, "-framerate", rate, "-i", "-");
-    else args.push("-thread_queue_size", "64", "-f", "image2pipe", "-framerate", rate, "-c:v", "mjpeg", "-i", "-");
+    else if (png) args.push(...inputQueue(64), "-f", "image2pipe", "-framerate", rate, "-c:v", "png", "-i", "-");
+    else if (rgba) args.push(...inputQueue(8), "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.canvasW}x${o.canvasH}`, "-framerate", rate, "-i", "-");
+    else args.push(...inputQueue(64), "-f", "image2pipe", "-framerate", rate, "-c:v", "mjpeg", "-i", "-");
     const audio = spec.audio.codec !== "none" && (o.dry ? o.hasAudio !== false : !!o.wavPath);
     if (audio) {
       if (o.dry) args.push("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo");

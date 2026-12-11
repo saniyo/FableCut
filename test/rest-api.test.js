@@ -255,8 +255,9 @@ test("the profile dry run probes a frame hardware encoders accept, and names the
 test("buildExportArgs still accepts JPEG image2pipe for older clients", () => {
   const { buildExportArgs, resolveProfile } = require("../encode-profiles");
   const args = buildExportArgs(resolveProfile("draft"), { fps: 30, outPath: "out.mp4" });
+  // -thread_queue_size is an input option only where the ffmpeg on PATH still takes it there
   const i = args.indexOf("-thread_queue_size");
-  assert.ok(i >= 0);
+  if (i >= 0) assert.ok(i < args.indexOf("-i"));
   assert.equal(args[args.indexOf("-c:v") + 1], "mjpeg");
   assert.ok(args.indexOf("-c:v") < args.indexOf("-i"));
 });
