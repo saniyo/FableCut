@@ -2408,8 +2408,10 @@ keys, splits, copies and undoes like any other prop.
 | `viewFov` | 90 | the frame's horizontal angle in degrees: `flat` 20…150 (smaller = closer), `planet` 60…330 |
 | `viewProjection` | `flat` | `flat` — an ordinary camera · `planet` — stereographic "little planet": look straight down (`viewPitch: -90`) with `viewFov` 220…300 |
 
-The projected picture fills the canvas (it is drawn at the project's size, before
-the clip's own transform), so `x`, `y`, `scale`, masks, grades, transitions and
+The editor re-projects the panorama on the GPU (`sphere.js`, WebGL) for the monitor, for
+`fablecut_frame {time}` and for the editor's own export; without WebGL the clip shows
+the whole panorama with a note saying so. The projected picture fills the canvas (it
+is drawn at the project's size, before the clip's own transform), so `x`, `y`, `scale`, masks, grades, transitions and
 exports work on it as on any shot. `spherical: {projection: "equirect", sidecar?}`:
 `sidecar` is the recording's `.x3.json` (the raw lens files, calibration and
 orientation the station uses to render the final quality from the lenses).

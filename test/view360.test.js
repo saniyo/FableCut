@@ -165,3 +165,19 @@ test("x3-bake plans a clip's frames and one view per frame", () => {
   assert.throws(() => Bake.planClip({ ...c, props: { speed: 2 } }, side), /speed 1/);
   assert.throws(() => Bake.planClip({ ...c, in: 33 }, side), /the recording has 1029/);
 });
+
+test("sphere.js: the CPU projection samples the panorama where view360 says; no WebGL in Node is a null, not a throw", () => {
+  const Sphere = require("../sphere");
+  const sw = 360, sh = 180, rgba = new Uint8ClampedArray(sw * sh * 4);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { const i = (y * sw + x) * 4; rgba[i] = x % 256; rgba[i + 1] = y; rgba[i + 2] = x >> 8; rgba[i + 3] = 255; }
+  const view = { yaw: 90, pitch: 30, roll: 0, fov: 90, projection: "flat" };
+  const out = Sphere.renderCPU(rgba, sw, sh, view, 9, 16);
+  const px = (x, y) => { const o = (y * 9 + x) * 4; return [out[o] + 256 * out[o + 2], out[o + 1]]; };
+  for (const [x, y] of [[4, 8], [0, 0], [8, 15], [2, 11]]) {
+    const [u, v] = View360.sampleOf(view, x + 0.5, y + 0.5, 9, 16);
+    assert.deepEqual(px(x, y), [((Math.floor(u * sw) % sw) + sw) % sw, Math.floor(v * sh)], `pixel ${x},${y}`);
+  }
+  assert.equal(px(4, 8)[0], 270);   // straight ahead at yaw 90 → longitude 90° → column 270 of 360
+  const warn = console.warn; console.warn = () => {};
+  try { assert.equal(Sphere.render({}, view, 10, 10, 1), null); assert.equal(Sphere.supported(), false); } finally { console.warn = warn; }
+});

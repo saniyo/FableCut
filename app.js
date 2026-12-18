@@ -13983,7 +13983,7 @@ function drawClipPicture(c, W, H, t, layered) {
     ctx2d.restore();
     return { p, geom };
   }
-  let src = null, sw = 0, sh = 0;
+  let src = null, sw = 0, sh = 0, no360 = false;
   if (c.kind === "image") {
     const aux = runtime.mediaAux.get(c.mediaId), im = aux?.imgSrc && getMedia(c.mediaId);
     if (im && aux.imgSrc !== im.src && !aux.reloading) { aux.reloading = true; reloadMediaSource(im); }   // relinked / undone
@@ -13997,6 +13997,14 @@ function drawClipPicture(c, W, H, t, layered) {
     src = frame || getClipEl(c);
     if (frame) { sw = frame.displayWidth; sh = frame.displayHeight; }
     else if (src) { sw = src.videoWidth; sh = src.videoHeight; }
+    if (src && sw && sh && View360.isSpherical(getMedia(c.mediaId))) {
+      // a 360 clip: the panorama frame seen through the clip's camera, at canvas size (sphere.js)
+      // the cache key names the decoded frame; none while a seek or a load is still under way (the picture is stale then)
+      const key = frame ? frame.timestamp : src.seeking || src.readyState < 2 ? null : src.currentTime;
+      const shot = self.FableCutSphere && self.FableCutSphere.render(src, View360.viewOf(p), W, H, key);
+      if (shot) { src = shot; sw = shot.width; sh = shot.height; }
+      else if (!self.FableCutSphere?.supported()) no360 = true;   // no WebGL: the raw panorama, with a note on it
+    }
   } else if (c.kind === "comp") {
     src = renderComp(c, t);
     if (src) { sw = src.width; sh = src.height; }
@@ -14051,6 +14059,12 @@ function drawClipPicture(c, W, H, t, layered) {
       ctx2d.fillRect(-dw / 2, -dh / 2, dw, dh);
     }
     if (p.grain > 0) drawGrain(p.grain, -dw / 2, -dh / 2, dw, dh, t);
+    if (no360) {
+      const fs = Math.max(14, Math.round(Math.min(dw, dh) * 0.05));
+      ctx2d.font = `600 ${fs}px system-ui, sans-serif`; ctx2d.textAlign = "center"; ctx2d.textBaseline = "middle";
+      ctx2d.fillStyle = "rgba(0,0,0,0.6)"; ctx2d.fillRect(-dw / 2, -fs, dw, fs * 2);
+      ctx2d.fillStyle = "#ffd166"; ctx2d.fillText("360° view needs WebGL — showing the whole panorama", 0, 0, dw * 0.94);
+    }
   }
   ctx2d.restore();
   return { p, geom };
