@@ -29,10 +29,10 @@
   const api = factory(dep("./audio-fx", "FableCutFx"), dep("./edit-ops", "FableCutEdit"), dep("./color", "FableCutColor"),
     dep("./mask", "FableCutMask"), dep("./tracker", "FableCutTracker"), dep("./motion", "FableCutMotion"),
     dep("./comp", "FableCutComp"), dep("./templates", "FableCutTemplates"), dep("./media-lib", "FableCutMedia"),
-    dep("./delivery", "FableCutDelivery"), dep("./sequences", "FableCutSeq"));
+    dep("./delivery", "FableCutDelivery"), dep("./sequences", "FableCutSeq"), dep("./view360", "FableCutView360"));
   if (node) module.exports = api;
   else root.FableCutProjectOps = api;
-})(typeof self !== "undefined" ? self : this, function (FX, EditOps, Color, Mask, Tracker, Motion, CompLib, Templates, MediaLib, Delivery, SeqLib) {
+})(typeof self !== "undefined" ? self : this, function (FX, EditOps, Color, Mask, Tracker, Motion, CompLib, Templates, MediaLib, Delivery, SeqLib, View360) {
   "use strict";
 
   const DEFAULT_TRACKS = EditOps.DEFAULT_TRACKS;
@@ -57,6 +57,7 @@
     textAnim: "none", wordRate: 0.15, highlightColor: "#ffd166", direction: "auto", boxW: 0, boxH: 0, boxFit: false, vAlign: "middle",
     anchorX: 0, anchorY: 0, trimStart: 0, trimEnd: 100, trimOffset: 0,
     autoOrient: false, motionBlur: 0, motionBlurSamples: 8, pathOffset: 0, pathAlign: "start",
+    viewYaw: 0, viewPitch: 0, viewRoll: 0, viewFov: 90, viewProjection: "flat",
   };
 
   /* ── Timeline edits (patch ops split … crossfade) ──
@@ -288,6 +289,10 @@
         for (const h of ["pin", "pout"]) if (k && k[h] != null && !(typeof k[h] === "number" && Number.isFinite(k[h])))
           throw new Error(`${label}: keyframes.${ch} ${h} must be a number (px, the motion path's curve handle)`);
     };
+    // 360 clips: view props and keys in range (view360.js)
+    const checkView = (c, label) => {
+      try { View360.checkView(c); } catch (err) { throw new Error(`${label}: ${err.message}`); }
+    };
     const checkParent = (c, label) => {
       if (c.parent == null) { delete c.parent; return; }
       const par = typeof c.parent === "string" && byId(c.parent);
@@ -324,6 +329,7 @@
           checkShapes(c, "addClip");
           checkParent(c, "addClip");
           checkMotion(c, "addClip");
+          checkView(c, "addClip");
           checkCompClip(c, "addClip");
           checkTracks(c, "addClip");
           checkCompositing(c, "addClip", c.props);
@@ -347,6 +353,7 @@
           if (op.set && op.set.props && "shapes" in op.set.props) checkShapes(c, "updateClip");
           if (op.set && "parent" in op.set) checkParent(c, "updateClip");
           checkMotion(c, "updateClip");
+          checkView(c, "updateClip");
           if (op.set && ("compId" in op.set || "kind" in op.set)) checkCompClip(c, "updateClip");
           // a track move re-checks the matte too (a clip can't be its own matte)
           checkCompositing(c, "updateClip", op.set && op.set.track ? c.props : op.set && op.set.props);
@@ -373,16 +380,22 @@
           m.id = m.id || "m_" + uid();
           if (proj.media.some((x) => x.id === m.id)) throw new Error("addMedia: duplicate media id " + m.id);
           m.name = m.name || basename(decodeURIComponent(m.src));
+          if (m.spherical != null) {
+            if (m.kind !== "video") throw new Error("addMedia: spherical goes on video media");
+            try { const sp = View360.normalizeSpherical(m.spherical); if (sp) m.spherical = sp; else delete m.spherical; } catch (err) { throw new Error("addMedia: " + err.message); }
+          }
           proj.media.push(m);
           notes.push("+" + m.id);
           break;
         }
         case "updateMedia": {
-          // {op:"updateMedia", id | ids, set:{name?, favorite?, tags?, folderId?}, addTags?, removeTags?}
+          // {op:"updateMedia", id | ids, set:{name?, favorite?, tags?, folderId?, spherical?}, addTags?, removeTags?}
           const ids = op.ids || [op.id];
           if (!ids.length || ids.some((id) => !id)) throw new Error("updateMedia needs id or ids");
           const set = op.set || {};
-          const SETTABLE = ["name", "favorite", "tags", "folderId"];
+          const SETTABLE = ["name", "favorite", "tags", "folderId", "spherical"];
+          let sph;
+          if ("spherical" in set) { try { sph = View360.normalizeSpherical(set.spherical); } catch (err) { throw new Error("updateMedia: " + err.message); } }
           for (const k of Object.keys(set))
             if (!SETTABLE.includes(k)) throw new Error(`updateMedia: '${k}' not settable (allowed: ${SETTABLE.join(", ")}; metadata such as fps or codec is probed from the file)`);
           if ("folderId" in set && set.folderId != null && !(proj.folders || []).some((f) => f.id === set.folderId))
@@ -394,6 +407,10 @@
             if ("name" in set) m.name = String(set.name).trim().slice(0, 200);
             if ("favorite" in set) { if (set.favorite) m.favorite = true; else delete m.favorite; }
             if ("folderId" in set) m.folderId = set.folderId || null;
+            if ("spherical" in set) {
+              if (sph && m.kind !== "video") throw new Error(`updateMedia: ${id} is ${m.kind} — spherical goes on video media`);
+              if (sph) m.spherical = sph; else delete m.spherical;
+            }
             let tags = "tags" in set ? MediaLib.normalizeTags(set.tags) : MediaLib.normalizeTags(m.tags);
             if (op.addTags) tags = MediaLib.normalizeTags([...tags, ...MediaLib.normalizeTags(op.addTags)]);
             if (op.removeTags) { const rm = new Set(MediaLib.normalizeTags(op.removeTags).map((t) => t.toLowerCase())); tags = tags.filter((t) => !rm.has(t.toLowerCase())); }
@@ -1226,6 +1243,7 @@
             (m.favorite ? " ★" : "") + (m.tags && m.tags.length ? " " + m.tags.map((t) => "#" + t.replace(/\s+/g, "_")).join(" ") : "") +
             (m.folderId ? ` folder:${m.folderId}` : "") + ` uses:${uses.get(m.id) || 0}` +
             (m.license && m.license.label ? ` licence:"${m.license.label}"` : "") +
+            (View360.isSpherical(m) ? " 360(equirect)" : "") +
             (m.derivedFrom ? ` (${m.denoise ? "denoised " + m.denoise : "derived"} from ${m.derivedFrom})` : "");
         });
       })(),
@@ -1273,6 +1291,11 @@
     for (const m of doc.media || []) {
       if (m && m.tags != null) { const t = MediaLib.normalizeTags(m.tags); if (t.length) m.tags = t; else delete m.tags; }
       if (m && m.favorite != null && m.favorite !== true) delete m.favorite;
+      if (m && m.spherical != null) {
+        let sp;
+        try { sp = View360.normalizeSpherical(m.spherical); } catch (err) { throw new Error(`media ${m.id}: ${err.message}`); }
+        if (sp) m.spherical = sp; else delete m.spherical;
+      }
     }
     if (doc.comps != null) {
       if (!Array.isArray(doc.comps)) throw new Error("comps must be a list of compositions");
@@ -1302,6 +1325,7 @@
         try { n = Motion.normalizeShapes(c.props.shapes, true); } catch (err) { throw new Error(`${at}clip ${c.id}: props.${err.message}`); }
         if (n) c.props.shapes = n; else delete c.props.shapes;
       }
+      try { View360.checkView(c); } catch (err) { throw new Error(`${at}clip ${c.id}: ${err.message}`); }
     };
     for (const c of doc.clips) checkClip(c, null);
     for (const comp of doc.comps || []) for (const c of comp.clips) checkClip(c, comp.id);

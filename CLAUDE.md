@@ -598,7 +598,11 @@ plays and exports. See "Compositions (nested sequences)".
 **Animatable props** (usable in `keyframes`): x, y, scale, rotation, opacity, anchorX, anchorY, trimStart, trimEnd, trimOffset, pathOffset,
 volume, pan, duck, speed, brightness, contrast, saturation, hue, blur, grayscale, sepia,
 invert, temperature, tint, vignette, cornerRadius, shake, rgbSplit, grain,
-fontSize, letterSpacing, glow.
+fontSize, letterSpacing, glow, viewYaw, viewPitch, viewRoll, viewFov.
+
+**360 view** (video clips of a spherical file — `media.spherical`): `viewYaw`,
+`viewPitch`, `viewRoll`, `viewFov` (keyframable), `viewProjection` (`flat` · `planet`).
+Defaults 0 · 0 · 0 · 90 · flat; on any other clip they do nothing. See "360 clips".
 
 **Transition types**: fade · slide-left/right/up/down · zoom · wipe (=wipe-left)
 · wipe-right/up/down · iris (circular) · spin · blur · whip (whip-pan) ·
@@ -2378,6 +2382,54 @@ user drops favourite takes on, cut into the edit from the Source monitor.
   `project.json`.
 - `bgRemove` and `chromaKey` can combine with all filters; heavy pixel work is
   automatic (only runs when those props are set).
+
+## 360 clips (Insta360 X3 and other equirect panoramas)
+
+A 360 file is an **equirectangular panorama** whose media entry carries
+`spherical`. A video clip of it shows what a **virtual camera** inside the sphere
+sees, so the shot is framed after filming: look at the rider, then turn to the
+road, zoom out, end on a little planet. The camera is the clip's own props, so it
+keys, splits, copies and undoes like any other prop.
+
+```jsonc
+"media": [ { "id": "m_x3_ride", "kind": "video", "src": "/media/x3/VID_20260907_194749_008.mp4",
+  "width": 1920, "height": 960,
+  "spherical": { "projection": "equirect", "sidecar": "/media/x3/VID_20260907_194749_008.x3.json" } } ],
+"clips": [ { "id": "c_ride", "kind": "video", "mediaId": "m_x3_ride", "track": "V1", "start": 0, "in": 3, "duration": 8,
+  "props": { "viewYaw": 48, "viewPitch": 12, "viewFov": 78 },
+  "keyframes": { "viewYaw": [ { "t": 0, "v": 48 }, { "t": 3, "v": -132, "ease": "ease-in-out" } ] } } ]
+```
+
+| prop | default | does |
+|---|---|---|
+| `viewYaw` | 0 | degrees, > 0 turns right. 0 is the middle of the panorama (for Insta360 X3 files from the station: the camera's smoothed heading). Keys turn **the short way round**: 170 → −170 is a 20° turn through 180, not 340° back |
+| `viewPitch` | 0 | degrees −90…90, > 0 looks up |
+| `viewRoll` | 0 | degrees −180…180, > 0 turns the picture clockwise (like `rotation`) |
+| `viewFov` | 90 | the frame's horizontal angle in degrees: `flat` 20…150 (smaller = closer), `planet` 60…330 |
+| `viewProjection` | `flat` | `flat` — an ordinary camera · `planet` — stereographic "little planet": look straight down (`viewPitch: -90`) with `viewFov` 220…300 |
+
+The projected picture fills the canvas (it is drawn at the project's size, before
+the clip's own transform), so `x`, `y`, `scale`, masks, grades, transitions and
+exports work on it as on any shot. `spherical: {projection: "equirect", sidecar?}`:
+`sidecar` is the recording's `.x3.json` (the raw lens files, calibration and
+orientation the station uses to render the final quality from the lenses).
+
+**Where the files come from.** The station's `scripts/insta360/ingest360.py` turns a
+folder of Insta360 X3 recordings (`VID_…_00_….insv` + `VID_…_10_….insv`) into
+one panorama per recording (1920×960, horizon levelled, with sound) and its sidecar,
+puts them in `media/x3/` and registers them with `spherical`. Any other
+equirect file works too: set `spherical` on it with `updateMedia`.
+
+**Agents:**
+
+- Mark a file as 360: `{op:"updateMedia", id, set:{spherical:{projection:"equirect"}}}`
+  (`spherical:null` unmarks it). The compact view shows such a file as `360(equirect)`.
+- Aim the camera: `{op:"updateClip", id, set:{props:{viewYaw:48, viewPitch:12, viewFov:78}}}`.
+- Move it: `keyframes` on `viewYaw` / `viewPitch` / `viewRoll` / `viewFov`, `t` in clip
+  seconds as for any prop — e.g. a whip turn: two `viewYaw` keys 0.4 s apart, 180° apart.
+- Out-of-range values, an unknown projection, or a view on a clip that isn't video
+  refuse the whole patch.
+- Check the framing with `fablecut_frame {time}` (the composed timeline, projected).
 
 ## Look at the footage (`fablecut_frame`)
 

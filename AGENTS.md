@@ -11,6 +11,10 @@ The complete agent manual is in [CLAUDE.md](CLAUDE.md). Read it before changing 
 - Follow the "Shipping a feature" checklist in [CONTRIBUTING.md](CONTRIBUTING.md#shipping-a-feature-the-checklist): agent parity, docs and site, changelog.
 - Run `npm test` and `node .github/scripts/release-check.js` before opening a PR.
 
+## 360 clips
+
+360 footage (Insta360 X3 panoramas made by the station's `ingest360.py`, or any equirect file) is described in the `## 360 clips` section of [CLAUDE.md](CLAUDE.md) — `fablecut_docs {section:"360"}` returns it: media `spherical`, the clip props `viewYaw` / `viewPitch` / `viewRoll` / `viewFov` / `viewProjection`, and how agents aim and key the camera.
+
 ## MCP entry point
 
 The local MCP server is `mcp-server.js`. It can be started by any stdio-capable MCP client:

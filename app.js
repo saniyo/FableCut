@@ -86,11 +86,16 @@ const DEFAULT_PROPS = {
   boxW: 0, boxH: 0,                            // text box (px); 0 = hug content. Resize handles edit these.
   boxFit: false,                               // false = wrap at fixed fontSize; true = scale font to fit box
   vAlign: "middle",                            // top | middle | bottom — vertical align of the text block in the box
+  // 360 clips (view360.js): the virtual camera inside a spherical file; no effect on other clips
+  viewYaw: 0, viewPitch: 0, viewRoll: 0, viewFov: 90, viewProjection: "flat",
 };
 const ANIMATABLE = ["x", "y", "scale", "rotation", "opacity", "volume", "pan", "duck", "speed",
   "brightness", "contrast", "saturation", "hue", "blur", "grayscale", "sepia", "invert",
   "temperature", "tint", "vignette", "cornerRadius", "shake", "rgbSplit", "grain",
-  "fontSize", "letterSpacing", "glow", "anchorX", "anchorY", "trimStart", "trimEnd", "trimOffset", "pathOffset"];
+  "fontSize", "letterSpacing", "glow", "anchorX", "anchorY", "trimStart", "trimEnd", "trimOffset", "pathOffset",
+  "viewYaw", "viewPitch", "viewRoll", "viewFov"];
+/* 360 clips: the view module (view360.js). viewYaw keys turn the short way round. */
+const View360 = self.FableCutView360;
 const TRANSITIONS = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down",
   "zoom", "wipe", "wipe-right", "wipe-up", "wipe-down", "iris", "spin", "blur", "whip",
   "glitch", "pop"];
@@ -951,7 +956,7 @@ function kfChannel(c, key, local, fallback) {
     if (local >= a.t && local <= b.t) {
       const u = (local - a.t) / Math.max(1e-6, b.t - a.t);
       const ez = EASE[b.ease || "ease-in-out"] || EASE.linear;
-      return a.v + (b.v - a.v) * ez(u);
+      return key === "viewYaw" ? View360.lerpYaw(a.v, b.v, ez(u)) : a.v + (b.v - a.v) * ez(u);
     }
   }
   return fallback;
@@ -11947,7 +11952,7 @@ function evalProps(c, t) {
         if (local >= a.t && local <= b.t) {
           const u = (local - a.t) / Math.max(1e-6, b.t - a.t);
           const ez = EASE[b.ease || "ease-in-out"] || EASE.linear;
-          v = a.v + (b.v - a.v) * ez(u);
+          v = k === "viewYaw" ? View360.lerpYaw(a.v, b.v, ez(u)) : a.v + (b.v - a.v) * ez(u);
           break;
         }
       }

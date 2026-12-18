@@ -76,6 +76,9 @@ big operation (cutting silences, snapping to the beat, reframing), and every
   `localStorage`. Enable **Link timeline and Project bin selection** so picking a
   timeline clip highlights its media in Project, and clicking a Project item
   selects every timeline clip that uses it (off by default).
+- **360 clips** — an equirect panorama (e.g. an Insta360 X3 recording) is shown
+  through a virtual camera: aim and key `viewYaw` / `viewPitch` / `viewRoll` /
+  `viewFov`, or turn it into a little planet (see "360 clips" in CLAUDE.md)
 - Video + audio tracks (default 3+4), drag/trim/split/snap, undo/redo
   - **+V** / **+A** in the track header add a video or audio lane (up to 16 each)
   - Right-click an empty track header → **Remove track** (disabled if the lane
