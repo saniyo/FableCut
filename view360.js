@@ -101,6 +101,37 @@
     };
   }
 
+  // the editor's eases (app.js EASE); the ease sits on the key a segment arrives at
+  const EASE = {
+    linear: (u) => u,
+    "ease-in": (u) => u * u,
+    "ease-out": (u) => 1 - (1 - u) * (1 - u),
+    "ease-in-out": (u) => (u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2),
+  };
+  /** One view channel of a clip at clip-local seconds — evalProps' interpolation, for code without the editor
+   *  (the bake on the server). Keys hold before the first and after the last. */
+  function channelAt(c, key, local) {
+    const kfs = c.keyframes && c.keyframes[key];
+    const base = c.props && c.props[key] != null ? +c.props[key] : DEFAULTS[key];
+    if (!Array.isArray(kfs) || !kfs.length) return base;
+    if (local <= kfs[0].t) return kfs[0].v;
+    if (local >= kfs[kfs.length - 1].t) return kfs[kfs.length - 1].v;
+    for (let i = 0; i < kfs.length - 1; i++) {
+      const a = kfs[i], b = kfs[i + 1];
+      if (local >= a.t && local <= b.t) {
+        const u = (local - a.t) / Math.max(1e-6, b.t - a.t);
+        return lerpChannel(key, a.v, b.v, (EASE[b.ease || "ease-in-out"] || EASE.linear)(u));
+      }
+    }
+    return base;
+  }
+  /** The clip's camera at clip-local seconds (no transitions: they never touch the view). */
+  function viewAt(c, local) {
+    const p = { viewProjection: c.props && c.props.viewProjection };
+    for (const k of KEYS) p[k] = channelAt(c, k, local);
+    return viewOf(p);
+  }
+
   /** 3×3 rotation (row-major) taking a direction in the view's frame (x right, y down, z forward)
    *  to the panorama's frame — render.py's rot_view: Ry(yaw) · Rx(−pitch) · Rz(−roll). */
   function viewMatrix(yaw, pitch, roll) {
@@ -136,5 +167,5 @@
     return [lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI];
   }
 
-  return { DEFAULTS, KEYS, PROJECTIONS, FOV, PITCH, ROLL, wrap180, lerpYaw, lerpChannel, isSpherical, normalizeSpherical, checkView, viewOf, viewMatrix, rayOf, sampleOf };
+  return { DEFAULTS, KEYS, PROJECTIONS, FOV, PITCH, ROLL, wrap180, lerpYaw, lerpChannel, isSpherical, normalizeSpherical, checkView, viewOf, channelAt, viewAt, viewMatrix, rayOf, sampleOf };
 });

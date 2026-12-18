@@ -1747,6 +1747,7 @@ function projectJSONHere() {
       if (m.favorite === true) mo.favorite = true;
       if (m.tags && m.tags.length) mo.tags = m.tags.slice();
       if (derivedFrom) { mo.derivedFrom = derivedFrom; if (denoise) mo.denoise = denoise; }
+      if (View360.isSpherical(m)) mo.spherical = { ...m.spherical };   // a 360 panorama (view360.js)
       const lic = FableCutMusic.cleanLicense(m.license);
       if (lic) mo.license = lic;
       return mo;

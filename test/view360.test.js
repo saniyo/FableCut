@@ -130,3 +130,38 @@ test("view geometry matches render.py: centre, yaw right, pitch up, roll clockwi
   const ref = [0.8552, 0.162, 0.4924, -0.0858, 0.9811, -0.1736, -0.5112, 0.1062, 0.8529];
   M.forEach((v, i) => near(v, ref[i], 1e-4, `m[${i}]`));
 });
+
+test("view360.viewAt (the bake's evaluator) gives the editor's evalProps values", () => {
+  const c = { id: "c", start: 3, in: 1, duration: 6, props: { ...DEFAULT_PROPS, viewYaw: 40, viewFov: 85 }, keyframes: {
+    viewYaw: [{ t: 0, v: 40 }, { t: 1.3, v: 40 }, { t: 1.8, v: -130 }, { t: 4, v: 170, ease: "linear" }],
+    viewPitch: [{ t: 0, v: -12 }, { t: 1.8, v: -5, ease: "ease-out" }],
+    viewFov: [{ t: 2, v: 85 }, { t: 6, v: 60, ease: "ease-in" }] } };
+  for (let local = -0.5; local <= 6.5; local += 0.137) {
+    const p = evalProps(c, c.start + local), v = View360.viewAt(c, local);
+    near(v.yaw, View360.wrap180(p.viewYaw), 1e-9, `yaw at ${local}`);
+    near(v.pitch, p.viewPitch, 1e-9, `pitch at ${local}`);
+    near(v.fov, p.viewFov, 1e-9, `fov at ${local}`);
+  }
+});
+
+test("the editor keeps a media entry's spherical when it saves the project", () => {
+  const save = SRC.slice(SRC.indexOf("function projectJSONHere()"), SRC.indexOf("clips: clips.map(serializeClip)", SRC.indexOf("function projectJSONHere()")));
+  assert.match(save, /View360\.isSpherical\(m\)\) mo\.spherical = \{ \.\.\.m\.spherical \}/);
+});
+
+test("x3-bake plans a clip's frames and one view per frame", () => {
+  const Bake = require("../x3-bake");
+  const side = { fps: "30000/1001", frames: 1029 };
+  const c = { id: "c", start: 0, in: 8, duration: 4, props: { viewYaw: 40, viewPitch: -12, viewFov: 85 },
+    keyframes: { viewYaw: [{ t: 0, v: 40 }, { t: 1.3, v: 40 }, { t: 1.8, v: -130 }] } };
+  const plan = Bake.planClip(c, side);
+  assert.equal(plan.first, Math.round(8 * 30000 / 1001));
+  assert.equal(plan.count, Math.round(12 * 30000 / 1001) - plan.first);
+  assert.equal(plan.views.length, plan.count);
+  assert.deepEqual(plan.views[0], [40, -12, 0, 85]);
+  assert.deepEqual(plan.views[plan.count - 1], [-130, -12, 0, 85]);
+  const j = Bake.viewsJson(plan);
+  assert.equal(j.version, 1); assert.equal(j.start, plan.first); assert.equal(j.projection, "flat");
+  assert.throws(() => Bake.planClip({ ...c, props: { speed: 2 } }, side), /speed 1/);
+  assert.throws(() => Bake.planClip({ ...c, in: 33 }, side), /the recording has 1029/);
+});

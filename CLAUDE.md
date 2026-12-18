@@ -2420,6 +2420,15 @@ one panorama per recording (1920×960, horizon levelled, with sound) and its sid
 puts them in `media/x3/` and registers them with `spherical`. Any other
 equirect file works too: set `spherical` on it with `updateMedia`.
 
+**Final quality.** The preview works from the light panorama. For the delivered file,
+`x3-bake.js` renders 360 clips straight from the camera's raw lens files named by the
+sidecar, through the station's `render.py`, with the clip's camera evaluated on every
+frame by the same code (`view360.js`):
+`node x3-bake.js --out exports/ride.mp4 [--size 1080x1920] [--jobs 8]` (on the station,
+after `. env.sh`). For now it bakes a timeline made only of back-to-back 360 clips at
+speed 1 (their sound is the recording's own); titles and other footage on the timeline
+aren't drawn by it.
+
 **Agents:**
 
 - Mark a file as 360: `{op:"updateMedia", id, set:{spherical:{projection:"equirect"}}}`
