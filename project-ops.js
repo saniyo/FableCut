@@ -1382,6 +1382,7 @@
       `Followed the subject in ${t.clip} ${t.from}–${t.to} s (${t.samples} frames; hold ${t.hold}, smooth ${t.smooth}): keyed ${Object.entries(t.keys || {}).map(([k, n]) => `${k} ×${n}`).join(", ")}`,
       `Match quality min ${t.quality.min} · mean ${t.quality.mean} (≥ 0.8 is solid).`,
       t.lostAt && t.lostAt.length ? `Lost it at ${t.lostAt.join(", ")} s — the keys stop there; follow again from there with a spot that has more detail, or a bigger size.` : "",
+      t.note || "",
       `Project revision ${t.revision}. Check it with fablecut_frame {time} at a few moments.`,
     ].filter(Boolean).join("\n");
     return [

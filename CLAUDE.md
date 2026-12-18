@@ -2440,9 +2440,10 @@ A 360 clip opens in Camera the first time; after that the window opens in the mo
 used last. `/api/presence` reports it as `clipWindow: {clip, mode}`. **Track** keeps a subject
 in the frame: click it in the window's picture (or drag a box round it) and it is followed
 from the playhead to both ends of the clip; the camera is then keyed to hold it — a 360
-clip's `viewYaw` / `viewPitch`, an ordinary clip's `x` / `y`, replacing their keys in the
+clip's `viewYaw` / `viewPitch`, an ordinary clip's `x` / `y` (kept on the picture where it
+covers the canvas — the window says when Scale leaves it no room), replacing their keys in the
 followed range (one undo step). **Region** (the subject's width, default 30 % of the
-frame), **Smoothness**, **Method** — Colour (follows its colours: people, clothes, cars)
+frame), **Smoothness** (default 20 %; higher steadies the camera and lets the subject sway), **Method** — Colour (follows its colours: people, clothes, cars)
 or Detail (matches a rigid patch: a logo, text, a corner) — and **Hold it** (Where it is /
 In the centre); **Cancel**, and **Clear** for those keys. A 360 clip is followed in
 camera terms (a small view re-centred on the subject every frame), so it holds through the

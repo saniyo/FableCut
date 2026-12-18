@@ -110,3 +110,22 @@ test("following by colour: a green subject on white snow is found again after it
   // a spot whose colours are everywhere (plain snow) has nothing to follow
   assert.equal(Follow.createColourTracker(frame(-100, -100), W, H, { cx: 60, cy: 80, w: 20, h: 20 }).flat, true);
 });
+
+test("following by colour holds the point that was clicked, not the colours' centre beside it", () => {
+  const W = 120, H = 120;
+  const frame = (cx, cy) => { const d = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, fig = Math.abs(x - cx) < 8 && Math.abs(y - cy) < 10; const [r, g, b] = fig ? [40, 200, 50] : [235, 238, 242]; d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255; } return d; };
+  // clicked 5 px right of and 6 px above the figure's middle (say, its shoulder)
+  const tr = Follow.createColourTracker(frame(60, 60), W, H, { cx: 65, cy: 54, w: 30, h: 30 });
+  near(tr.offset[0], 5, 1); near(tr.offset[1], -6, 1);
+  const r = tr.step(frame(70, 57));   // the figure moved +10, −3
+  near(r.cx, 75, 1.5); near(r.cy, 51, 1.5);
+});
+
+test("x / y keys stay on the picture where it covers the canvas, and say how often that held them back", () => {
+  const keys = { x: [{ t: 0, v: 0 }, { t: 1, v: 150 }, { t: 2, v: -400 }], y: [{ t: 0, v: 10 }] };
+  const hit = Follow.clampToRoom(keys, { x: 100, y: null });
+  assert.deepEqual(keys.x.map((k) => k.v), [0, 100, -100]);
+  assert.deepEqual(keys.y.map((k) => k.v), [10]);   // an axis the picture doesn't cover moves freely
+  near(hit.x, 2 / 3, 1e-9); assert.equal(hit.y, 0);
+});

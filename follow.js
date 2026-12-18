@@ -86,7 +86,7 @@
    * 360: samples [[t, yaw, pitch, q], …] (the subject's direction; t = clip seconds) → {viewYaw, viewPitch} keys.
    * camera0 {yaw, pitch}: the camera at `from` (for hold "here"); subject0 = the sample at `from`.
    */
-  function keys360(samples, { hold = "here", camera0 = null, from = samples[0][0], smooth = 0.5, tol = 0.25 } = {}) {
+  function keys360(samples, { hold = "here", camera0 = null, from = samples[0][0], smooth = 0.2, tol = 0.25 } = {}) {
     if (samples.length < 2) return null;
     const ts = samples.map((s) => s[0]);
     const sigma = clamp(+smooth || 0, 0, 1) * 0.8;
@@ -110,7 +110,7 @@
    * An ordinary clip: samples [[t, u, v, q], …] (the subject on the clip's picture, fractions) → {x, y} keys.
    * size(t) → {dw, dh}: the picture's size on the canvas at clip time t; xy0 {x, y}: the clip's position at `from`.
    */
-  function keysFlat(samples, { hold = "here", size, xy0 = { x: 0, y: 0 }, from = samples[0][0], smooth = 0.5, tol = 1.5 } = {}) {
+  function keysFlat(samples, { hold = "here", size, xy0 = { x: 0, y: 0 }, from = samples[0][0], smooth = 0.2, tol = 1.5 } = {}) {
     if (samples.length < 2) return null;
     const ts = samples.map((s) => s[0]);
     const sigma = clamp(+smooth || 0, 0, 1) * 0.8;
@@ -189,24 +189,43 @@
     }
     return { cx, cy, q };
   }
-  /** A colour tracker with the shape of tracker.js's: step(rgba) → {cx, cy, q, lost}; shift(dx, dy). */
+  /** A colour tracker with the shape of tracker.js's: step(rgba) → {cx, cy, q, lost}; shift(dx, dy).
+   *  It follows the point that was clicked: the mean shift settles on the centre of the subject's colours
+   *  near it, and the click's offset from that centre (on the first frame) is kept — otherwise the camera
+   *  would hold the colours' centre where the click was, the subject shifted by the difference. */
   function createColourTracker(first, W, H, box) {
     const model = colourModel(first, W, H, box);
-    let cx = box.cx, cy = box.cy, vx = 0, vy = 0;
-    const q0 = colourStep(first, W, H, model, cx, cy).q || 1e-6;
+    const s0 = colourStep(first, W, H, model, box.cx, box.cy);
+    const ox = box.cx - s0.cx, oy = box.cy - s0.cy;
+    let cx = s0.cx, cy = s0.cy, vx = 0, vy = 0;
+    const q0 = s0.q || 1e-6;
     const flat = !model.distinct || !(q0 > 0.02);
     return {
-      flat, q0,
+      flat, q0, offset: [ox, oy],
       step(rgba) {
         const r = colourStep(rgba, W, H, model, cx + vx * 0.5, cy + vy * 0.5);
         const q = Math.min(1, r.q / q0);
-        if (q < 0.15 || r.cx < 0 || r.cy < 0 || r.cx >= W || r.cy >= H) return { cx, cy, q, lost: true };
+        if (q < 0.15 || r.cx < 0 || r.cy < 0 || r.cx >= W || r.cy >= H) return { cx: cx + ox, cy: cy + oy, q, lost: true };
         vx = r.cx - cx; vy = r.cy - cy; cx = r.cx; cy = r.cy;
-        return { cx, cy, q, lost: false };
+        return { cx: cx + ox, cy: cy + oy, q, lost: false };
       },
       shift(dx, dy) { cx += dx; cy += dy; },
     };
   }
 
-  return { unwrap, smoothSeries, thin, keys360, keysFlat, mergeKeys, wrap180, binOf, colourModel, colourStep, createColourTracker };
+  /** x / y keys kept so the frame stays on the picture where the picture covers the canvas:
+   *  |x| ≤ (dw − W) / 2 (and y). room: {x, y} in px, or null on an axis the picture doesn't cover. → share of keys clamped per axis. */
+  function clampToRoom(keys, room) {
+    const out = { x: 0, y: 0 };
+    for (const ax of ["x", "y"]) {
+      const lim = room[ax];
+      if (lim == null || !keys[ax]) continue;
+      let n = 0;
+      for (const k of keys[ax]) { const v = Math.max(-lim, Math.min(lim, k.v)); if (v !== k.v) { n++; k.v = Math.round(v); } }
+      out[ax] = keys[ax].length ? n / keys[ax].length : 0;
+    }
+    return out;
+  }
+
+  return { unwrap, smoothSeries, thin, keys360, keysFlat, mergeKeys, wrap180, binOf, colourModel, colourStep, createColourTracker, clampToRoom };
 });

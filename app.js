@@ -6658,7 +6658,7 @@ function openSlipPreview(c0, clientX) {
   const fps = projectFps(), cw = project.width || 1080, ch = project.height || 1920;
   const spd = () => clipSpeed(C()), span = () => C().duration * spd();
   let mode = is360 && !cwPrefs.seen360 ? "camera" : (["camera", "track"].includes(cwPrefs.mode) ? cwPrefs.mode : "moment");
-  const trk = { region: clamp(+cwPrefs.trkRegion || 0.3, 0.02, 0.6), smooth: cwPrefs.trkSmooth != null ? clamp(+cwPrefs.trkSmooth, 0, 1) : 0.5,
+  const trk = { region: clamp(+cwPrefs.trkRegion || 0.3, 0.02, 0.6), smooth: cwPrefs.trkSmooth != null ? clamp(+cwPrefs.trkSmooth, 0, 1) : 0.2,
     hold: cwPrefs.trkHold === "centre" ? "centre" : "here", method: cwPrefs.trkMethod === "detail" ? "detail" : "colour", run: null, progress: 0, status: "", pt: null };
   if (is360) { cwPrefs.seen360 = true; cwSavePrefs(); }
   // the playhead over the clip (where it was clicked), so Camera edits the frame the monitor shows
@@ -6722,7 +6722,7 @@ function openSlipPreview(c0, clientX) {
     speed: { label: "Speed", min: 0.25, max: 4, step: 0.01, unit: "×", def: 1, log: true, get: () => spd() },
     in: { label: "In", min: 0, max: () => Math.max(0, m.duration - span()), step: 0.01, unit: "s", def: 0, get: () => C().in },
     tRegion: { label: "Region", min: 2, max: 60, step: 1, unit: "%", def: 30, ui: true, get: () => trk.region * 100 },
-    tSmooth: { label: "Smoothness", min: 0, max: 100, step: 1, unit: "%", def: 50, ui: true, get: () => trk.smooth * 100 },
+    tSmooth: { label: "Smoothness", title: "Higher: a steadier camera — the subject may then sway from its place. Lower: it stays put, the camera works harder.", min: 0, max: 100, step: 1, unit: "%", def: 20, ui: true, get: () => trk.smooth * 100 },
   };
   const rngOf = (r, k) => (typeof r[k] === "function" ? r[k]() : r[k]);
   const setSpeed = (s) => {
@@ -6764,6 +6764,13 @@ function openSlipPreview(c0, clientX) {
       ${r.kf ? `<button type="button" class="kf-btn" data-cwkf="${k}" title="Set or remove a keyframe at the playhead">◆</button>` : `<span class="cw-kf-gap"></span>`}</div>`;
   };
   const btn = (attr, label, ttl) => `<button type="button" class="btn tiny" ${attr} title="${ttl}">${label}</button>`;
+  // an ordinary clip moves its picture to hold the subject: it needs picture beyond the frame to move into
+  const roomNoteHtml = () => {
+    if (is360) return "";
+    const { dw, dh } = pic(), sc = +propsAtPlayhead(C()).scale || 1;
+    if (dw >= cw * 1.1 && dh >= ch * 1.1) return "";
+    return `<div class="insp-note" style="color:#ffd166">At scale ${sc.toFixed(2)} the picture ${dw < cw - 0.5 || dh < ch - 0.5 ? "doesn't fill the frame" : "just fills the frame"}, so there is little room to move it — its edges will show. Raise Scale in Camera first (e.g. ${Math.max(1.2, Math.ceil(sc * 13) / 10).toFixed(1)}).</div>`;
+  };
   const renderBody = () => {
     for (const b of el.querySelectorAll("[data-mode]")) b.classList.toggle("on", b.dataset.mode === mode);
     let h = "";
@@ -6777,6 +6784,7 @@ function openSlipPreview(c0, clientX) {
         + `<div class="insp-row"><label>Method</label><span class="insp-ctrls">${btn('data-cwmethod="colour"', "Colour", "Follows the subject's colours — people, clothes, cars: things that bend and turn")}${btn('data-cwmethod="detail"', "Detail", "Matches a rigid patch — a logo, text, a corner")}</span></div>`
         + `<div class="insp-row"><label>Hold it</label><span class="insp-ctrls">${btn('data-cwhold="here"', "Where it is", "Keep the subject where it is in the frame now")}${btn('data-cwhold="centre"', "In the centre", "Put the subject in the middle of the frame")}</span></div>`
         + `<div class="cw-tools">${btn('data-cwact="tcancel"', "Cancel", "Stop following — nothing is applied")}${btn('data-cwact="tclear"', is360 ? "Clear yaw / pitch keys" : "Clear X / Y keys", "Remove the keys on these values (the frame stays as it is at the playhead)")}</div>`
+        + roomNoteHtml()
         + `<div class="insp-note cw-trk-status"></div>`;
     } else if (mode === "camera") {
       h += camKeys().map(rowHtml).join("");
@@ -6872,7 +6880,8 @@ function openSlipPreview(c0, clientX) {
       else {
         const ks = Object.entries(res.keys).map(([k, n]) => `${n} ${k}`).join(", ");
         trk.status = `Followed ${res.from.toFixed(2)}–${res.to.toFixed(2)} s · ${ks} keys · match quality min ${res.quality.min} / mean ${res.quality.mean}`
-          + (res.lostAt.length ? ` · lost at ${res.lostAt.join(", ")} s (it stops there; pick a spot with more detail or a bigger region)` : "");
+          + (res.lostAt.length ? ` · lost at ${res.lostAt.join(", ")} s (it stops there; pick a spot with more detail or a bigger region)` : "")
+          + (res.note ? ` · ${res.note}` : "");
         afterEdit(); renderInspector();
       }
     } catch (err) { trk.status = "Couldn't follow: " + (err && err.message || err); }
@@ -15266,12 +15275,12 @@ async function runTrackColour(c, { u, v, from, to, dir, region = 0.3, onProgress
 }
 /** Track the subject at (u, v) from timeline time `at` to both ends of the clip and key the camera to keep it in the frame.
  *  u, v: fractions of the camera frame (a 360 clip) or of the clip's picture (an ordinary one). One undo step. */
-async function followSubject(c, { u, v, at, region = 0.3, hold = "here", smooth = 0.5, method = "colour", onProgress, run = {} }) {
+async function followSubject(c, { u, v, at, region = 0.3, hold = "here", smooth = 0.2, method = "colour", onProgress, run = {} }) {
   const is360 = is360Clip(c), from = clamp(at - c.start, 0, c.duration);
   const g0 = is360 ? null : pictureRect(c, evalProps(c, c.start + from));
   if (!is360 && !g0) throw new Error("the clip's video has not loaded yet");
   const legs = [[-1, 0], [1, c.duration]].filter(([, end]) => Math.abs(end - from) > 1e-3);
-  let back = [], fwd = [], lostAt = [], cancelled = false;
+  let back = [], fwd = [], lostAt = [], cancelled = false, roomNote = null;
   for (const [k, [dir, end]] of legs.entries()) {
     const prog = (f) => { if (onProgress) onProgress((k + f) / legs.length); };
     const r = is360 ? await runTrack360(c, { u, v, from, to: end, dir, region, method, onProgress: prog, run })
@@ -15294,6 +15303,12 @@ async function followSubject(c, { u, v, at, region = 0.3, hold = "here", smooth 
     const p0 = evalProps(c, c.start + from);
     keys = Follow.keysFlat(samples, { hold, from, smooth, xy0: { x: +p0.x || 0, y: +p0.y || 0 },
       size: (t) => { const g = pictureRect(c, evalProps(c, c.start + t)) || g0; return { dw: g.dw, dh: g.dh }; } });
+    // where the picture covers the canvas, the frame stays on it (no black edge); say when that held it back
+    const W = project.width || 1080, H = project.height || 1920;
+    const room = { x: g0.dw >= W - 0.5 ? (g0.dw - W) / 2 : null, y: g0.dh >= H - 0.5 ? (g0.dh - H) / 2 : null };
+    const hit = Follow.clampToRoom(keys, room);
+    const tight = ["x", "y"].filter((ax) => hit[ax] > 0.1).map((ax) => `${ax.toUpperCase()} ${Math.round(hit[ax] * 100)}%`);
+    if (tight.length) roomNote = `The picture has little room to move at scale ${(+p0.scale || 1).toFixed(2)} — the frame met its edge (${tight.join(", ")} of the keys). Raise Scale (e.g. ${Math.max(1.2, Math.ceil(((+p0.scale || 1) * 1.3) * 10) / 10).toFixed(1)}) and follow again to give it room.`;
   }
   const t0 = samples[0][0], t1 = samples[samples.length - 1][0];
   pushUndo();
@@ -15304,7 +15319,7 @@ async function followSubject(c, { u, v, at, region = 0.3, hold = "here", smooth 
   const qs = samples.map((s) => s[3]);
   return {
     clip: c.id, follow: true, hold, smooth, method, from: +(c.start + t0).toFixed(3), to: +(c.start + t1).toFixed(3), samples: samples.length,
-    keys: Object.fromEntries(Object.entries(keys).map(([k, l]) => [k, l.length])), lostAt,
+    keys: Object.fromEntries(Object.entries(keys).map(([k, l]) => [k, l.length])), lostAt, note: roomNote || undefined,
     quality: { min: +Math.min(...qs).toFixed(3), mean: +(qs.reduce((a, b) => a + b, 0) / qs.length).toFixed(3) },
   };
 }
@@ -15317,7 +15332,7 @@ async function runFollowJob(ticket, c, spec, fail) {
   if (el && !el.videoWidth) await new Promise((r) => { el.addEventListener("loadedmetadata", r, { once: true }); setTimeout(r, 15000); });
   const at = clamp(Number.isFinite(spec.at) ? spec.at : c.start, c.start, c.start + c.duration);
   const region = clamp(+spec.size || (spec.region ? +spec.region.w : 0.3) || 0.3, 0.02, 0.6), method = f.method === "detail" ? "detail" : "colour";
-  const hold = f.hold === "centre" || f.hold === "center" ? "centre" : "here", smooth = Number.isFinite(+f.smooth) ? clamp(+f.smooth, 0, 1) : 0.5;
+  const hold = f.hold === "centre" || f.hold === "center" ? "centre" : "here", smooth = Number.isFinite(+f.smooth) ? clamp(+f.smooth, 0, 1) : 0.2;
   if (state.playing) pause();
   renderCancelled = false;
   const run = { cancel: false };
