@@ -6624,7 +6624,10 @@ function startClipGesture(e, c, mode, collapseOnClick) {
      pitch / roll / field of view, projection, named views and the sphere map. An
      ordinary clip: the whole source with the project frame on it — drag moves the
      frame, the wheel scales; X / Y / scale, Fill and Fit.
-   · Track — follow a subject (next step).
+   · Track — click the subject (or drag a box round it): it is followed from the
+     playhead to both ends of the clip and the camera is keyed to keep it in view
+     (viewYaw / viewPitch on a 360 clip, x / y on an ordinary one), where it is or in
+     the middle, as smooth as asked; Cancel stops it, Clear removes those keys.
    Every value has a slider, a number field, a reset and (when it animates) a ◆ key
    at the playhead; keyed values key, the strip marks the keys, ◀◆ ◆▶ jump between
    them. Everything goes through the editor's own setters, undo and save. The window
@@ -6635,6 +6638,7 @@ const cwPrefs = (() => { try { return JSON.parse(localStorage.getItem(CW_PREFS) 
 function cwSavePrefs() { try { localStorage.setItem(CW_PREFS, JSON.stringify(cwPrefs)); } catch { } }
 function closeSlipPreview() {
   if (!slipPop) return;
+  if (slipPop.trk && slipPop.trk.run) slipPop.trk.run.cancel = true;
   cancelAnimationFrame(slipPop.raf);
   try { slipPop.video.pause(); slipPop.video.removeAttribute("src"); slipPop.video.load(); } catch { }
   try { slipPop.ro.disconnect(); } catch { }
@@ -6651,7 +6655,9 @@ function openSlipPreview(c0, clientX) {
   const is360 = is360Clip(c0);
   const fps = projectFps(), cw = project.width || 1080, ch = project.height || 1920;
   const spd = () => clipSpeed(C()), span = () => C().duration * spd();
-  let mode = is360 && !cwPrefs.seen360 ? "camera" : (cwPrefs.mode === "camera" ? "camera" : "moment");
+  let mode = is360 && !cwPrefs.seen360 ? "camera" : (["camera", "track"].includes(cwPrefs.mode) ? cwPrefs.mode : "moment");
+  const trk = { region: clamp(+cwPrefs.trkRegion || 0.3, 0.02, 0.6), smooth: cwPrefs.trkSmooth != null ? clamp(+cwPrefs.trkSmooth, 0, 1) : 0.5,
+    hold: cwPrefs.trkHold === "centre" ? "centre" : "here", method: cwPrefs.trkMethod === "detail" ? "detail" : "colour", run: null, progress: 0, status: "", pt: null };
   if (is360) { cwPrefs.seen360 = true; cwSavePrefs(); }
   // the playhead over the clip (where it was clicked), so Camera edits the frame the monitor shows
   const r0 = div.getBoundingClientRect();
@@ -6663,16 +6669,17 @@ function openSlipPreview(c0, clientX) {
       <span class="btn-group cw-modes">
         <button type="button" class="btn tiny" data-mode="moment" title="Slip the clip through its file, its speed and In">Moment</button>
         <button type="button" class="btn tiny" data-mode="camera" title="${is360 ? "Aim the 360 camera" : "Frame the picture: position and scale"}">Camera</button>
-        <button type="button" class="btn tiny" data-mode="track" disabled title="Follow a subject — coming next">Track</button>
+        <button type="button" class="btn tiny" data-mode="track" title="Follow a subject: click it, and the ${is360 ? "camera turns" : "frame moves"} to keep it in view">Track</button>
       </span>
       <button type="button" class="btn tiny cw-close" title="Close (Esc)">✕</button></div>
-    <div class="cw-view"><canvas></canvas><div class="cw-frame" hidden></div><div class="cw-msg" hidden></div></div>
+    <div class="cw-view"><canvas></canvas><div class="cw-frame" hidden></div><div class="cw-box" hidden></div><div class="cw-target" hidden></div><div class="cw-msg" hidden></div></div>
     <div class="cw-strip"><div class="cw-win"></div><div class="cw-keys"></div><div class="cw-ph" hidden></div></div>
     <div class="cw-body"></div><div class="cw-resize" title="Drag to resize"></div>`;
   document.body.appendChild(el);
   const $ = (q) => el.querySelector(q);
   const view = $(".cw-view"), cv = $(".cw-view canvas"), frameBox = $(".cw-frame"), msg = $(".cw-msg"), strip = $(".cw-strip"),
-    winBox = $(".cw-win"), keysBox = $(".cw-keys"), phBox = $(".cw-ph"), body = $(".cw-body"), title = $(".cw-title");
+    winBox = $(".cw-win"), keysBox = $(".cw-keys"), phBox = $(".cw-ph"), body = $(".cw-body"), title = $(".cw-title"),
+    boxEl = $(".cw-box"), marker = $(".cw-target");
   const ctx = cv.getContext("2d");
   const video = document.createElement("video");     // Moment plays the clip's window on its own
   video.muted = true; video.playsInline = true; video.preload = "auto"; video.src = mediaPlaySrc(m);
@@ -6711,6 +6718,8 @@ function openSlipPreview(c0, clientX) {
     scale: { label: "Scale", min: 0.1, max: 4, step: 0.01, unit: "×", def: 1, kf: true, get: () => +propsAtPlayhead(C()).scale || 1 },
     speed: { label: "Speed", min: 0.25, max: 4, step: 0.01, unit: "×", def: 1, log: true, get: () => spd() },
     in: { label: "In", min: 0, max: () => Math.max(0, m.duration - span()), step: 0.01, unit: "s", def: 0, get: () => C().in },
+    tRegion: { label: "Region", min: 2, max: 60, step: 1, unit: "%", def: 30, ui: true, get: () => trk.region * 100 },
+    tSmooth: { label: "Smoothness", min: 0, max: 100, step: 1, unit: "%", def: 50, ui: true, get: () => trk.smooth * 100 },
   };
   const rngOf = (r, k) => (typeof r[k] === "function" ? r[k]() : r[k]);
   const setSpeed = (s) => {
@@ -6729,6 +6738,8 @@ function openSlipPreview(c0, clientX) {
   const write = (k, v) => {
     const c = C();
     if (k in View360.DEFAULTS) { if (!setView360(c, { [k]: v })) toast("Move the playhead over the clip to edit its keyframes"); }
+    else if (k === "tRegion") { trk.region = clamp(v, 2, 60) / 100; cwPrefs.trkRegion = trk.region; cwSavePrefs(); }
+    else if (k === "tSmooth") { trk.smooth = clamp(v, 0, 100) / 100; cwPrefs.trkSmooth = trk.smooth; cwSavePrefs(); }
     else if (k === "speed") setSpeed(v);
     else if (k === "in") { const r = slipTo(v); if (typeof r === "string") toast(r); }
     else if (k === "scale") {   // zoom about the frame's centre, as the window always did
@@ -6757,6 +6768,13 @@ function openSlipPreview(c0, clientX) {
       h += `<div class="cw-tools">${btn('data-cwact="play"', "⏯ Play", "Play / pause the clip's window (Space)")}${btn('data-cwact="prev"', "◀ Frame", "One frame earlier (←)")}${btn('data-cwact="next"', "Frame ▶", "One frame later (→)")}</div>`
         + rowHtml("in") + rowHtml("speed")
         + `<div class="insp-note">Drag across the picture or the strip to pick the moment · Shift-wheel: speed. The clip keeps its place and length on the timeline.</div>`;
+    } else if (mode === "track") {
+      h += `<div class="insp-note">Click the subject in the picture — or drag a box round it. It is followed from the playhead to both ends of the clip, and the ${is360 ? "camera turns" : "frame moves"} to keep it in view.</div>`
+        + rowHtml("tRegion") + rowHtml("tSmooth")
+        + `<div class="insp-row"><label>Method</label><span class="insp-ctrls">${btn('data-cwmethod="colour"', "Colour", "Follows the subject's colours — people, clothes, cars: things that bend and turn")}${btn('data-cwmethod="detail"', "Detail", "Matches a rigid patch — a logo, text, a corner")}</span></div>`
+        + `<div class="insp-row"><label>Hold it</label><span class="insp-ctrls">${btn('data-cwhold="here"', "Where it is", "Keep the subject where it is in the frame now")}${btn('data-cwhold="centre"', "In the centre", "Put the subject in the middle of the frame")}</span></div>`
+        + `<div class="cw-tools">${btn('data-cwact="tcancel"', "Cancel", "Stop following — nothing is applied")}${btn('data-cwact="tclear"', is360 ? "Clear yaw / pitch keys" : "Clear X / Y keys", "Remove the keys on these values (the frame stays as it is at the playhead)")}</div>`
+        + `<div class="insp-note cw-trk-status"></div>`;
     } else if (mode === "camera") {
       h += camKeys().map(rowHtml).join("");
       if (is360) {
@@ -6772,6 +6790,7 @@ function openSlipPreview(c0, clientX) {
     body.innerHTML = h;
     bindRows();
     syncRows(true);
+    setTrkStatus();
     lastSig = "";
   };
   /* ── rows: slider + number + reset + key ── */
@@ -6782,6 +6801,7 @@ function openSlipPreview(c0, clientX) {
       inp.addEventListener("pointerdown", () => { armed = true; });
       inp.addEventListener("keydown", () => { armed = true; });
       inp.addEventListener("input", () => {
+        if (r.ui) { write(k, +inp.value); syncRows(true, inp); return; }
         if (locked()) { syncRows(true); return; }
         if (armed) { pushUndo(); armed = false; }
         write(k, r.log ? Math.pow(2, +inp.value) : +inp.value);
@@ -6792,7 +6812,9 @@ function openSlipPreview(c0, clientX) {
       const k = inp.dataset.cwn;
       inp.addEventListener("change", () => {
         const v = +inp.value;
-        if (inp.value === "" || !Number.isFinite(v) || locked()) { syncRows(true); return; }
+        if (inp.value === "" || !Number.isFinite(v)) { syncRows(true); return; }
+        if (ROWS[k].ui) { write(k, v); syncRows(true); return; }
+        if (locked()) { syncRows(true); return; }
         pushUndo(); write(k, v); afterEdit(); syncRows(true);
       });
     }
@@ -6824,10 +6846,38 @@ function openSlipPreview(c0, clientX) {
     }
     const mx = Math.max(0, m.duration - span()).toFixed(3);
     for (const e of body.querySelectorAll('[data-cw="in"], [data-cwn="in"]')) if (e.max !== mx) e.max = mx;
+    for (const b of body.querySelectorAll("[data-cwhold]")) b.classList.toggle("on", b.dataset.cwhold === trk.hold);
+    for (const b of body.querySelectorAll("[data-cwmethod]")) b.classList.toggle("on", b.dataset.cwmethod === trk.method);
+    const cb = body.querySelector('[data-cwact="tcancel"]'); if (cb) cb.disabled = !trk.run;
+  };
+  const setTrkStatus = () => {
+    const s = body.querySelector(".cw-trk-status");
+    if (s) s.textContent = trk.run ? `Following… ${Math.round(trk.progress * 100)}%` : trk.status || "";
+  };
+  /* ── Track: follow the subject at (u, v) of the picture, from the playhead to both ends ── */
+  const startFollow = async (u, v, region) => {
+    const c = C();
+    if (trk.run) { toast("Already following — Cancel it first"); return; }
+    if (locked()) return;
+    if (!playheadOverClip(c)) setTime(c.start);
+    if (state.playing) pause();
+    trk.run = { cancel: false }; trk.progress = 0; trk.pt = { u, v }; trk.status = ""; setTrkStatus(); syncRows(true);
+    try {
+      const res = await followSubject(c, { u, v, at: state.time, region: region || trk.region, hold: trk.hold, smooth: trk.smooth, method: trk.method, run: trk.run,
+        onProgress: (p) => { trk.progress = p; setTrkStatus(); } });
+      if (res.cancelled) trk.status = "Cancelled — nothing was applied.";
+      else {
+        const ks = Object.entries(res.keys).map(([k, n]) => `${n} ${k}`).join(", ");
+        trk.status = `Followed ${res.from.toFixed(2)}–${res.to.toFixed(2)} s · ${ks} keys · match quality min ${res.quality.min} / mean ${res.quality.mean}`
+          + (res.lostAt.length ? ` · lost at ${res.lostAt.join(", ")} s (it stops there; pick a spot with more detail or a bigger region)` : "");
+        afterEdit(); renderInspector();
+      }
+    } catch (err) { trk.status = "Couldn't follow: " + (err && err.message || err); }
+    trk.run = null; trk.pt = null; setTrkStatus(); syncRows(true); lastSig = "";
   };
   /* ── clicks: modes, buttons, resets, keys ── */
   const keyTimes = () => {
-    const c = C(), ks = mode === "camera" ? camKeys() : [];
+    const c = C(), ks = mode !== "moment" ? camKeys() : [];
     return [...new Set(ks.flatMap((k) => (c.keyframes?.[k] || []).map((kf) => +kf.t.toFixed(3))))].sort((a, b) => a - b);
   };
   el.addEventListener("click", (e) => {
@@ -6849,11 +6899,26 @@ function openSlipPreview(c0, clientX) {
       if (t == null) { toast(act === "kprev" ? "No keyframe before the playhead" : "No keyframe after the playhead"); return; }
       setTime(c.start + Math.min(t, c.duration - 1e-3)); return;
     }
+    if (b.dataset.cwreset && ROWS[b.dataset.cwreset].ui) { write(b.dataset.cwreset, ROWS[b.dataset.cwreset].def); syncRows(true); return; }
+    if (b.dataset.cwhold) { trk.hold = b.dataset.cwhold; cwPrefs.trkHold = trk.hold; cwSavePrefs(); syncRows(true); return; }
+    if (b.dataset.cwmethod) { trk.method = b.dataset.cwmethod; cwPrefs.trkMethod = trk.method; cwSavePrefs(); syncRows(true); return; }
+    if (act === "tcancel") { if (trk.run) trk.run.cancel = true; return; }
     if (locked()) return;
+    if (act === "tclear") {
+      const ks = camKeys().slice(0, 2);   // the two the tracking keys: yaw / pitch, or x / y
+      if (!ks.some((k) => c.keyframes?.[k]?.length)) { toast("No keys to clear"); return; }
+      pushUndo();
+      const p = propsAtPlayhead(c);
+      for (const k of ks) { if (c.keyframes?.[k]) { c.props[k] = p[k]; delete c.keyframes[k]; } }
+      if (c.keyframes && !Object.keys(c.keyframes).length) c.keyframes = undefined;
+      inspPropGen++; state.dirtyTimeline = true; afterEdit(); renderInspector(); syncRows(true);
+      trk.status = `Cleared the ${ks.join(" / ")} keys (the frame stays as it was at the playhead).`; setTrkStatus();
+      return;
+    }
     if (act === "prev" || act === "next") { video.pause(); pushUndo(); slipTo(c.in + (act === "next" ? 1 : -1) / fps); afterEdit(); syncRows(true); return; }
     if (act === "kall") { pushUndo(); for (const k of camKeys()) if (!kfAtPlayhead(c, k)) toggleKfAtPlayhead(c, k); afterEdit(); syncRows(true); return; }
     if (b.dataset.cwkf) { pushUndo(); if (!toggleKfAtPlayhead(c, b.dataset.cwkf)) toast("Move the playhead over the clip to edit its keyframes"); afterEdit(); syncRows(true); return; }
-    if (b.dataset.cwreset) { pushUndo(); write(b.dataset.cwreset, ROWS[b.dataset.cwreset].def); afterEdit(); syncRows(true); return; }
+    if (b.dataset.cwreset) { const r = ROWS[b.dataset.cwreset]; if (!r.ui) pushUndo(); write(b.dataset.cwreset, r.def); if (!r.ui) afterEdit(); syncRows(true); return; }
     if (b.dataset.cwproj || b.dataset.cwpreset) {
       pushUndo();
       const set = b.dataset.cwproj ? (b.dataset.cwproj === "planet" ? View360.PRESETS.planet.set : { viewProjection: "flat", viewPitch: 0, viewFov: 90 })
@@ -6890,10 +6955,12 @@ function openSlipPreview(c0, clientX) {
     if (cv.width !== bw) cv.width = bw;
     if (cv.height !== bh) cv.height = bh;
     const src = mode === "moment" ? video : getClipEl(c);
+    marker.hidden = !(mode === "track" && trk.pt);
+    if (trk.pt) { const R0 = contentRect(); Object.assign(marker.style, { left: R0.x + trk.pt.u * R0.w + "px", top: R0.y + trk.pt.v * R0.h + "px" }); }
     const ready = !!src && src.videoWidth > 0 && src.readyState >= 2;
     const ph = state.time >= c.start && state.time < c.start + c.duration;
     // only when something changed: the frame, the values, the size
-    const sig = [mode, src && src.currentTime, inspPropGen, project.revision, bw, bh, state.time, c.in, ready].join("|");
+    const sig = [mode, src && src.currentTime, inspPropGen, project.revision, bw, bh, state.time, c.in, ready, !!trk.run].join("|");
     if (sig !== lastSig) {
       lastSig = sig;
       msg.hidden = ready; if (!ready) msg.textContent = "Loading the picture…";
@@ -6913,15 +6980,15 @@ function openSlipPreview(c0, clientX) {
         frameBox.hidden = false;
       } else frameBox.hidden = true;
       const p = propsAtPlayhead(c), v = is360 ? View360.viewOf(p) : null;
-      title.textContent = `${c.name || "Clip"} · ${mode === "moment" ? `${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} s of ${m.duration.toFixed(1)} s · ${spd().toFixed(2)}×`
+      title.textContent = `${c.name || "Clip"} · ${mode === "track" ? (trk.run ? `following… ${Math.round(trk.progress * 100)}%` : "click the subject to follow it") : mode === "moment" ? `${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} s of ${m.duration.toFixed(1)} s · ${spd().toFixed(2)}×`
         : is360 ? `yaw ${v.yaw.toFixed(0)}° · pitch ${v.pitch.toFixed(0)}° · fov ${v.fov.toFixed(0)}°` : `x ${Math.round(+p.x || 0)} · y ${Math.round(+p.y || 0)} · ${(+p.scale || 1).toFixed(2)}×`}`;
       winBox.style.left = (100 * c.in / m.duration) + "%";
       winBox.style.width = Math.max(0.8, 100 * span() / m.duration) + "%";
       const srcAt = (lt) => (c.in + lt * spd()) / m.duration * 100;
       keysBox.innerHTML = keyTimes().map((t) => `<i class="cw-key" style="left:${srcAt(t)}%"></i>`).join("");
-      phBox.hidden = mode === "camera" ? !ph : false;
-      phBox.style.left = (mode === "camera" ? srcAt(local()) : video.currentTime / m.duration * 100) + "%";
-      strip.title = mode === "camera" ? "The whole file; the lit part is this clip. Click or drag to move the playhead inside the clip." : "The whole file; the lit part is this clip. Click or drag to put the clip's window there.";
+      phBox.hidden = mode !== "moment" ? !ph : false;
+      phBox.style.left = (mode !== "moment" ? srcAt(local()) : video.currentTime / m.duration * 100) + "%";
+      strip.title = mode !== "moment" ? "The whole file; the lit part is this clip. Click or drag to move the playhead inside the clip." : "The whole file; the lit part is this clip. Click or drag to put the clip's window there.";
       if (is360 && mode === "camera") { const mp = body.querySelector(".cw-map"); if (mp) drawSphereMap(mp, c, View360.viewOf(evalProps(c, ph ? state.time : c.start))); }
     }
     syncRows(false);
@@ -6937,6 +7004,27 @@ function openSlipPreview(c0, clientX) {
     const x0 = e.clientX, y0 = e.clientY, R = contentRect();
     let moved = false;
     if (mode === "camera" && !playheadOverClip(c)) setTime(c.start);
+    if (mode === "track") {
+      if (trk.run) return;
+      const r = view.getBoundingClientRect(), fx = (cx) => (cx - r.left - R.x) / Math.max(1, R.w), fy = (cy) => (cy - r.top - R.y) / Math.max(1, R.h);
+      const u0 = fx(x0), v0t = fy(y0);
+      try { view.setPointerCapture(e.pointerId); } catch { }
+      const onMoveT = (ev) => {
+        const w = Math.abs(ev.clientX - x0), h = Math.abs(ev.clientY - y0);
+        boxEl.hidden = w < 4 && h < 4;
+        Object.assign(boxEl.style, { left: Math.min(ev.clientX, x0) - r.left + "px", top: Math.min(ev.clientY, y0) - r.top + "px", width: w + "px", height: h + "px" });
+      };
+      const onUpT = (ev) => {
+        view.removeEventListener("pointermove", onMoveT); view.removeEventListener("pointerup", onUpT); view.removeEventListener("pointercancel", onUpT);
+        boxEl.hidden = true;
+        const w = Math.abs(ev.clientX - x0), boxed = w >= 4 || Math.abs(ev.clientY - y0) >= 4;
+        const u = boxed ? fx((ev.clientX + x0) / 2) : u0, v = boxed ? fy((ev.clientY + y0) / 2) : v0t;
+        if (u < 0 || u > 1 || v < 0 || v > 1) { toast("Click inside the picture"); return; }
+        startFollow(u, v, boxed ? clamp(w / Math.max(1, R.w), 0.02, 0.6) : null);
+      };
+      view.addEventListener("pointermove", onMoveT); view.addEventListener("pointerup", onUpT); view.addEventListener("pointercancel", onUpT);
+      return;
+    }
     const startMoment = c.in, p0 = propsAtPlayhead(c), v0 = is360 ? View360.viewOf(p0) : null, wasPlaying = !video.paused, roll = e.shiftKey;
     slipPop.dragging = true;
     if (mode === "moment") video.pause();
@@ -6974,7 +7062,7 @@ function openSlipPreview(c0, clientX) {
     e.preventDefault(); e.stopPropagation();
     if (locked()) return;
     const c = C(), now = performance.now();
-    if (mode === "moment" && !e.shiftKey) return;
+    if (mode === "track" || (mode === "moment" && !e.shiftKey)) return;
     if (now - wheelAt > 600) pushUndo();
     wheelAt = now;
     if (mode === "moment") setSpeed(spd() * Math.pow(2, -Math.sign(e.deltaY || e.deltaX) * 0.05));
@@ -7002,10 +7090,11 @@ function openSlipPreview(c0, clientX) {
   strip.addEventListener("pointerdown", (e) => {
     e.preventDefault(); e.stopPropagation();
     if (mode === "moment" && locked()) return;
+    if (mode === "track" && trk.run) return;
     let undone = false;
     const at = (ev) => { const r = strip.getBoundingClientRect(); return clamp((ev.clientX - r.left) / Math.max(1, r.width), 0, 1) * m.duration; };
     const apply = (ev) => {
-      if (mode === "camera") { const lt = (at(ev) - C().in) / spd(); setTime(C().start + clamp(lt, 0, C().duration - 1e-3)); return; }
+      if (mode !== "moment") { const lt = (at(ev) - C().in) / spd(); setTime(C().start + clamp(lt, 0, C().duration - 1e-3)); return; }
       if (!undone) { pushUndo(); undone = true; }
       const r = slipTo(at(ev) - span() / 2); if (typeof r === "string") toast(r);
     };
@@ -7050,14 +7139,14 @@ function openSlipPreview(c0, clientX) {
       e.stopPropagation(); e.preventDefault();
       const dir = e.key === "ArrowRight" ? 1 : -1;
       if (mode === "moment") { if (locked()) return; video.pause(); pushUndo(); slipTo(c.in + dir / fps); afterEdit(); }
-      else setTime(clamp(state.time + dir / fps, c.start, c.start + c.duration - 1e-3));
+      else if (!trk.run) setTime(clamp(state.time + dir / fps, c.start, c.start + c.duration - 1e-3));
     } else if (e.key === " " && mode === "moment") { e.stopPropagation(); e.preventDefault(); if (video.paused) video.play().catch(() => { }); else video.pause(); }
   };
   document.addEventListener("keydown", keys, true);
   video.addEventListener("loadedmetadata", () => { video.currentTime = C().in; if (mode === "moment") video.play().catch(() => { }); }, { once: true });
   const ro = new ResizeObserver(() => { lastSig = ""; });
   ro.observe(view);
-  slipPop = { el, video, esc: keys, dragging: false, raf: 0, ro, clip: id, mode: () => mode };
+  slipPop = { el, video, esc: keys, dragging: false, raf: 0, ro, clip: id, mode: () => mode, trk };
   renderBody();
   slipPop.raf = requestAnimationFrame(draw);
 }
@@ -15028,6 +15117,171 @@ async function runTrack(c, { box, from, to, dir, scale = false, rotation = false
     return { samples, lostAt, cancelled: !!run.cancel };
   } finally { el.removeAttribute("src"); el.load(); }
 }
+/* ── Follow a subject: keep it in the frame by keying the camera (follow.js) ──
+   A 360 clip is tracked in camera terms: each frame is looked at through a small flat
+   view centred where the subject was a frame before (sphere.js), the template is
+   matched there (tracker.js) and the match becomes the subject's direction on the
+   sphere — so it holds through the ±180° seam and high or low. An ordinary clip is
+   tracked on its picture (runTrack). Both directions from the start time, then keys:
+   viewYaw / viewPitch, or x / y (follow.js). The clip window's Track mode and
+   fablecut_track {follow} run this. */
+const Follow = self.FableCutFollow;
+const rotate3 = (M, r) => [M[0] * r[0] + M[1] * r[1] + M[2] * r[2], M[3] * r[0] + M[4] * r[1] + M[5] * r[2], M[6] * r[0] + M[7] * r[1] + M[8] * r[2]];
+async function runTrack360(c, { u, v, from, to, dir, region = 0.3, method = "colour", onProgress, run = {} }) {
+  const m = getMedia(c.mediaId);
+  if (!is360Clip(c) || !m) throw new Error("not a 360 clip");
+  const el = document.createElement("video");
+  el.muted = true; el.preload = "auto"; el.playsInline = true; el.src = m.src;
+  try {
+    await new Promise((res, rej) => {
+      const tm = setTimeout(() => rej(new Error("the video did not load")), 15000);
+      el.addEventListener("loadeddata", () => { clearTimeout(tm); res(); }, { once: true });
+      el.addEventListener("error", () => { clearTimeout(tm); rej(new Error("the video could not be read")); }, { once: true });
+    });
+    const W = project.width || 1080, H = project.height || 1920;
+    const cam = View360.viewOf(evalProps(c, c.start + from));
+    // the subject's direction on the sphere, from where it is in the camera's frame
+    const d0 = rotate3(View360.viewMatrix(cam.yaw, cam.pitch, cam.roll), View360.rayOf(cam, u * W, v * H, W, H));
+    let { viewYaw: yaw, viewPitch: pitch } = View360.lookAt(...View360.panoOf(d0));
+    // the tracking view: square and flat, wide enough that the region is about a quarter of it
+    const S = 160, ang = clamp(region * (cam.projection === "planet" ? 90 : cam.fov), 2, 60), F = clamp(ang * 4, 16, 140);
+    const box = Math.max(8, S * ang / F), mid = S / 2 - 0.5;   // tracker px: pixel i's centre is i
+    const cv = document.createElement("canvas"); cv.width = S; cv.height = S;
+    const x = cv.getContext("2d", { willReadFrequently: true });
+    const tv = (yw, pt) => ({ yaw: yw, pitch: pt, roll: 0, fov: F, projection: "flat" });
+    const colour = method !== "detail";
+    const grab = async (local, yw, pt) => {
+      await seekFrame(el, Math.max(0, mediaTimeAt(c, c.start + local)) + 0.001);
+      const shot = FableCutSphere.render(el, tv(yw, pt), S, S, null);
+      if (!shot) throw new Error("following a 360 clip needs WebGL");
+      x.drawImage(shot, 0, 0);
+      const rgba = x.getImageData(0, 0, S, S).data;
+      return colour ? rgba : Tracker.toGray(rgba, S, S);
+    };
+    const first = await grab(from, yaw, pitch), b0 = { cx: mid, cy: mid, w: box, h: box };
+    const tr = colour ? Follow.createColourTracker(first, S, S, b0) : Tracker.createTracker(first, S, S, b0, {});
+    if (tr.flat) throw new Error(colour ? "that spot's colours are everywhere around it — draw a box round the subject, or try Detail" : "that spot has no detail to follow — pick something with texture or edges, or a bigger region");
+    const dt = 1 / (projectFps() || 30), end = clamp(to, 0, c.duration);
+    const n = Math.floor(Math.abs(end - from) / dt + 1e-6);
+    const samples = [[+from.toFixed(4), yaw, pitch, 1]];
+    let lostAt = null;
+    for (let i = 1; i <= n; i++) {
+      if (run.cancel) break;
+      const t = from + dir * i * dt, r = tr.step(await grab(t, yaw, pitch));
+      if (r.lost) { lostAt = t; break; }
+      // the match → the subject's direction → the next frame is looked at centred on it
+      const vw = tv(yaw, pitch), dd = rotate3(View360.viewMatrix(vw.yaw, vw.pitch, 0), View360.rayOf(vw, r.cx + 0.5, r.cy + 0.5, S, S));
+      ({ viewYaw: yaw, viewPitch: pitch } = View360.lookAt(...View360.panoOf(dd)));
+      tr.shift(mid - r.cx, mid - r.cy);
+      samples.push([+t.toFixed(4), yaw, pitch, r.q]);
+      if (onProgress) onProgress(i / n, t);
+    }
+    if (dir < 0) samples.reverse();
+    return { samples, lostAt, cancelled: !!run.cancel };
+  } finally { el.removeAttribute("src"); el.load(); }
+}
+/** An ordinary clip followed by colour (follow.js), on its source frames: like runTrack, samples [t, u, v, q] in picture fractions. */
+async function runTrackColour(c, { u, v, from, to, dir, region = 0.3, onProgress, run = {} }) {
+  const m = getMedia(c.mediaId);
+  const el = document.createElement("video");
+  el.muted = true; el.preload = "auto"; el.playsInline = true; el.src = m.src;
+  try {
+    await new Promise((res, rej) => {
+      const tm = setTimeout(() => rej(new Error("the video did not load")), 15000);
+      el.addEventListener("loadeddata", () => { clearTimeout(tm); res(); }, { once: true });
+      el.addEventListener("error", () => { clearTimeout(tm); rej(new Error("the video could not be read")); }, { once: true });
+    });
+    const vw = el.videoWidth, vh = el.videoHeight, p0 = evalProps(c, c.start + from), k = cropFrac(p0);
+    const sc = Math.min(1, 240 / Math.max(vw, vh)), aw = Math.max(16, Math.round(vw * sc)), ah = Math.max(16, Math.round(vh * sc));
+    const cv = document.createElement("canvas"); cv.width = aw; cv.height = ah;
+    const x = cv.getContext("2d", { willReadFrequently: true });
+    const grab = async (local) => { await seekFrame(el, Math.max(0, mediaTimeAt(c, c.start + local)) + 0.001); x.drawImage(el, 0, 0, aw, ah); return x.getImageData(0, 0, aw, ah).data; };
+    const mc = picToMedia(p0, u, v), bw = Math.max(6, region * (1 - k.l - k.r) * aw);
+    const tr = Follow.createColourTracker(await grab(from), aw, ah, { cx: mc.x * aw, cy: mc.y * ah, w: bw, h: bw });
+    if (tr.flat) throw new Error("that spot's colours are everywhere around it — draw a box round the subject, or try Detail");
+    const dt = 1 / (projectFps() || 30), end = clamp(to, 0, c.duration), n = Math.floor(Math.abs(end - from) / dt + 1e-6);
+    const samples = [[+from.toFixed(4), u, v, 1, 0, 1]];
+    let lostAt = null;
+    for (let i = 1; i <= n; i++) {
+      if (run.cancel) break;
+      const t = from + dir * i * dt, r = tr.step(await grab(t));
+      if (r.lost) { lostAt = t; break; }
+      const pic = mediaToPic(p0, r.cx / aw, r.cy / ah);
+      samples.push([+t.toFixed(4), pic.u, pic.v, 1, 0, r.q]);
+      if (onProgress) onProgress(i / n, t);
+    }
+    if (dir < 0) samples.reverse();
+    return { samples, lostAt, cancelled: !!run.cancel };
+  } finally { el.removeAttribute("src"); el.load(); }
+}
+/** Track the subject at (u, v) from timeline time `at` to both ends of the clip and key the camera to keep it in the frame.
+ *  u, v: fractions of the camera frame (a 360 clip) or of the clip's picture (an ordinary one). One undo step. */
+async function followSubject(c, { u, v, at, region = 0.3, hold = "here", smooth = 0.5, method = "colour", onProgress, run = {} }) {
+  const is360 = is360Clip(c), from = clamp(at - c.start, 0, c.duration);
+  const g0 = is360 ? null : pictureRect(c, evalProps(c, c.start + from));
+  if (!is360 && !g0) throw new Error("the clip's video has not loaded yet");
+  const legs = [[-1, 0], [1, c.duration]].filter(([, end]) => Math.abs(end - from) > 1e-3);
+  let back = [], fwd = [], lostAt = [], cancelled = false;
+  for (const [k, [dir, end]] of legs.entries()) {
+    const prog = (f) => { if (onProgress) onProgress((k + f) / legs.length); };
+    const r = is360 ? await runTrack360(c, { u, v, from, to: end, dir, region, method, onProgress: prog, run })
+      : method === "detail" ? await runTrack(c, { box: { x: u, y: v, w: region, h: region * g0.dw / g0.dh }, from, to: end, dir, run, onProgress: prog })
+        : await runTrackColour(c, { u, v, from, to: end, dir, region, onProgress: prog, run });
+    const sm = is360 ? r.samples : r.samples.map((s) => [s[0], s[1], s[2], s[5]]);
+    if (dir < 0) back = sm; else fwd = sm;
+    if (r.lostAt != null) lostAt.push(+(c.start + r.lostAt).toFixed(3));
+    if (r.cancelled) { cancelled = true; break; }
+  }
+  if (cancelled) return { cancelled: true };
+  const samples = [...back, ...fwd].filter((s, i, a) => i === 0 || s[0] > a[i - 1][0] + 1e-6);
+  if (samples.length < 2) throw new Error("lost the subject on the very next frame — pick a spot with more detail, or a bigger region");
+  if (getClip(c.id) !== c) throw new Error("the clip changed while tracking (an edit or a reload) — nothing was applied; run it again");
+  let keys;
+  if (is360) {
+    const cam = View360.viewOf(evalProps(c, c.start + from));
+    keys = Follow.keys360(samples, { hold, camera0: { yaw: cam.yaw, pitch: cam.pitch }, from, smooth });
+  } else {
+    const p0 = evalProps(c, c.start + from);
+    keys = Follow.keysFlat(samples, { hold, from, smooth, xy0: { x: +p0.x || 0, y: +p0.y || 0 },
+      size: (t) => { const g = pictureRect(c, evalProps(c, c.start + t)) || g0; return { dw: g.dw, dh: g.dh }; } });
+  }
+  const t0 = samples[0][0], t1 = samples[samples.length - 1][0];
+  pushUndo();
+  c.keyframes = c.keyframes || {};
+  for (const [ch, list] of Object.entries(keys)) c.keyframes[ch] = Follow.mergeKeys(c.keyframes[ch], list, t0, t1);
+  inspPropGen++; state.dirtyTimeline = true;
+  scheduleSave();
+  const qs = samples.map((s) => s[3]);
+  return {
+    clip: c.id, follow: true, hold, smooth, method, from: +(c.start + t0).toFixed(3), to: +(c.start + t1).toFixed(3), samples: samples.length,
+    keys: Object.fromEntries(Object.entries(keys).map(([k, l]) => [k, l.length])), lostAt,
+    quality: { min: +Math.min(...qs).toFixed(3), mean: +(qs.reduce((a, b) => a + b, 0) / qs.length).toFixed(3) },
+  };
+}
+/** fablecut_track {follow}: the same, for an agent. */
+async function runFollowJob(ticket, c, spec, fail) {
+  const f = spec.follow && typeof spec.follow === "object" ? spec.follow : {};
+  const pt = spec.point || (spec.region ? { x: spec.region.x, y: spec.region.y } : null);
+  if (!pt || !Number.isFinite(+pt.x) || !Number.isFinite(+pt.y)) return fail(`follow needs point {x, y} (or region): the subject, as fractions of ${is360Clip(c) ? "the camera's frame (what fablecut_frame {time} shows of this clip)" : "the clip's picture"}`);
+  const el = getClipEl(c);
+  if (el && !el.videoWidth) await new Promise((r) => { el.addEventListener("loadedmetadata", r, { once: true }); setTimeout(r, 15000); });
+  const at = clamp(Number.isFinite(spec.at) ? spec.at : c.start, c.start, c.start + c.duration);
+  const region = clamp(+spec.size || (spec.region ? +spec.region.w : 0.3) || 0.3, 0.02, 0.6), method = f.method === "detail" ? "detail" : "colour";
+  const hold = f.hold === "centre" || f.hold === "center" ? "centre" : "here", smooth = Number.isFinite(+f.smooth) ? clamp(+f.smooth, 0, 1) : 0.5;
+  if (state.playing) pause();
+  renderCancelled = false;
+  const run = { cancel: false };
+  try {
+    const res = await followSubject(c, { u: +pt.x, v: +pt.y, at, region, hold, smooth, method, run,
+      onProgress: (p) => { run.cancel = renderCancelled; reportExportJob(ticket.id, { progress: p }); } });
+    if (res.cancelled) return fail("cancelled — nothing was applied");
+    renderInspector(); drawFrame();
+    if (!(await flushSave())) return fail("the editor server didn't answer the save — check project.json, and run it again if the keys aren't there");
+    await reportExportJob(ticket.id, { status: "done", result: { ...res, revision: project.revision } }, true);
+  } catch (err) {
+    fail("following failed: " + (err && err.message || err));
+  }
+}
 /** What a tracking result was measured against: the clip object and its timing. */
 function trackStamp(c) {
   if (!c) return "";
@@ -19769,6 +20023,7 @@ async function runTrackJob(ticket, fail) {
   if (isGroupLocked(c) && spec.force !== true) return fail(`${c.id} is locked — pass force:true only if the user asked to change it`);
   const el = getClipEl(c);
   if (el && !el.videoWidth) await new Promise((r) => { el.addEventListener("loadedmetadata", r, { once: true }); setTimeout(r, 15000); });
+  if (spec.follow) return runFollowJob(ticket, c, spec, fail);   // TSG: keep the subject in the frame (keys the camera)
   if (!pictureRect(c, evalProps(c, c.start))) return fail("the clip's video did not load");
   const list = maskList(c), tracks = clipTracks(c), ap = spec.apply || null;
   let maskIdx = -1, other = null;

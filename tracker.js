@@ -146,7 +146,9 @@
       }
       return { cx, cy, s, r: r * 180 / Math.PI, q: fb.q, lost: false };
     }
-    return { step, flat };
+    /** The next frames are seen from another place (a re-centred 360 view): move the tracked point with them. */
+    function shift(dx, dy) { cx += dx; cy += dy; }
+    return { step, flat, shift };
   }
 
   /* ── Stored tracks ── */

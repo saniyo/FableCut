@@ -2437,7 +2437,21 @@ framing (the whole source with the project frame on it: drag moves it, the wheel
 scales it; X / Y / Scale, **Fill**, **Fit**). Every value has a slider, a number field,
 ↺ and ◆; the strip marks the keys and moves the playhead, ◀◆ ◆▶ jump between keys.
 A 360 clip opens in Camera the first time; after that the window opens in the mode
-used last. `/api/presence` reports it as `clipWindow: {clip, mode}`.
+used last. `/api/presence` reports it as `clipWindow: {clip, mode}`. **Track** keeps a subject
+in the frame: click it in the window's picture (or drag a box round it) and it is followed
+from the playhead to both ends of the clip; the camera is then keyed to hold it — a 360
+clip's `viewYaw` / `viewPitch`, an ordinary clip's `x` / `y`, replacing their keys in the
+followed range (one undo step). **Region** (the subject's width, default 30 % of the
+frame), **Smoothness**, **Method** — Colour (follows its colours: people, clothes, cars)
+or Detail (matches a rigid patch: a logo, text, a corner) — and **Hold it** (Where it is /
+In the centre); **Cancel**, and **Clear** for those keys. A 360 clip is followed in
+camera terms (a small view re-centred on the subject every frame), so it holds through the
+±180° seam and high or low.
+
+**Agents:** `fablecut_track {clip, point:{x, y}, at, size?, follow:{hold?:"here"|"centre", smooth?, method?:"colour"|"detail"}}`
+does the same: `point` is a fraction of the camera's frame for a 360 clip (what
+`fablecut_frame {time}` shows) and of the clip's picture for an ordinary one. Check the
+result with `fablecut_frame {time}` at a few moments.
 
 **Where the files come from.** The station's `scripts/insta360/ingest360.py` turns a
 folder of Insta360 X3 recordings (`VID_…_00_….insv` + `VID_…_10_….insv`) into

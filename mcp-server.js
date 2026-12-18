@@ -572,7 +572,7 @@ const TOOLS = [
   },
   {
     name: "fablecut_track",
-    description: "Follow something in a video clip frame by frame (motion tracking, in the editor: an open tab, else headless Chrome / Edge) and store it on the clip as a named track (props.tracks). Then, in the same call, make a mask follow it (apply:{mask}) or pin another clip to it (apply:{clip} — a title, sticker, blur box… its x / y, and optionally scale / rotation, get keyframes that ride on the track, keeping where it is at `at`). What to follow: region {x, y, w, h} or point {x, y} (+ size), as fractions of the clip's picture (0…1, y down) at time `at`; or leave both out with apply:{mask} to follow what that mask covers. To re-apply an existing track, pass its name with apply and no region. Pick something with detail (a corner, a logo, text, an eye), not a flat area; the result reports match quality (≥ 0.8 is solid) and where the region was lost, if it was. Check the outcome with fablecut_scopes or by looking at the keyed clip.",
+    description: "Follow something in a video clip frame by frame (motion tracking, in the editor: an open tab, else headless Chrome / Edge) and store it on the clip as a named track (props.tracks) — or, with follow:{hold?, smooth?}, keep it in the frame: the clip's camera (a 360 clip's viewYaw / viewPitch, an ordinary clip's x / y) is keyed to hold it, tracked from `at` to both ends. Then, in the same call, make a mask follow it (apply:{mask}) or pin another clip to it (apply:{clip} — a title, sticker, blur box… its x / y, and optionally scale / rotation, get keyframes that ride on the track, keeping where it is at `at`). What to follow: region {x, y, w, h} or point {x, y} (+ size), as fractions of the clip's picture (0…1, y down) at time `at`; or leave both out with apply:{mask} to follow what that mask covers. To re-apply an existing track, pass its name with apply and no region. Pick something with detail (a corner, a logo, text, an eye), not a flat area; the result reports match quality (≥ 0.8 is solid) and where the region was lost, if it was. Check the outcome with fablecut_scopes or by looking at the keyed clip.",
     inputSchema: {
       type: "object",
       properties: {
@@ -590,6 +590,11 @@ const TOOLS = [
           type: "object",
           description: "Bake the track into keys: {mask: index | name} (the mask's x / y — and scale / rotation when tracked — follow) or {clip: id, scale?, rotation?, at?} (that clip rides on the track)",
           properties: { mask: { type: ["integer", "string"] }, clip: { type: "string" }, scale: { type: "boolean" }, rotation: { type: "boolean" }, at: { type: "number" } },
+        },
+        follow: {
+          type: "object",
+          description: "Keep the subject in the frame instead of storing a track: point {x, y} (+ size) is followed from `at` to both ends of the clip and the camera is keyed — a 360 clip's viewYaw / viewPitch (point = fractions of the camera's frame, what fablecut_frame {time} shows), an ordinary clip's x / y (point = fractions of its picture). hold: 'here' (default: where it is in the frame at `at`) | 'centre'; smooth 0…1 (default 0.5); method 'colour' (default) | 'detail'; size = the subject's width as a fraction of the frame (default 0.3 — take the whole person). Keys in the tracked range are replaced; one undo step.",
+          properties: { hold: { type: "string", enum: ["here", "centre"] }, smooth: { type: "number" }, method: { type: "string", enum: ["colour", "detail"], description: "colour (default): follows the subject's colours — people, clothes, cars; detail: matches a rigid patch — a logo, text, a corner" } },
         },
         force: { type: "boolean", description: "Allow changing locked clips — only when the user asked" },
         where: { type: "string", enum: ["auto", "tab", "headless"], description: "auto (default): an open editor tab, else headless · tab · headless" },
@@ -1836,7 +1841,9 @@ async function trackTool(args) {
   if (args.apply != null && (typeof args.apply !== "object" || (args.apply.mask == null && args.apply.clip == null))) throw new Error("apply must be {mask: index | name} or {clip: id}");
   if (!(await ensureUIServer())) throw new Error(`the editor server is not running and could not be started on port ${PORT}`);
   const track = {};
-  for (const k of ["clip", "region", "point", "size", "at", "direction", "to", "scale", "rotation", "name", "apply", "force"]) if (args[k] != null) track[k] = args[k];
+  if (args.follow != null && (typeof args.follow !== "object" || Array.isArray(args.follow))) throw new Error("follow must be {hold?: 'here' | 'centre', smooth?: 0…1}");
+  if (args.follow != null && args.point == null && args.region == null) throw new Error("follow needs point {x, y} (or region): the subject to keep in the frame");
+  for (const k of ["clip", "region", "point", "size", "at", "direction", "to", "scale", "rotation", "name", "apply", "follow", "force"]) if (args[k] != null) track[k] = args[k];
   const r = await apiJSON("POST", "/api/track/request", { where: args.where || "auto", track });
   if (r.status !== 200) throw new Error(r.body?.error || `track request failed (${r.status})`);
   let job = r.body;
