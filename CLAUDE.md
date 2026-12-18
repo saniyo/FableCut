@@ -2416,6 +2416,18 @@ exports work on it as on any shot. `spherical: {projection: "equirect", sidecar?
 `sidecar` is the recording's `.x3.json` (the raw lens files, calibration and
 orientation the station uses to render the final quality from the lenses).
 
+**In the editor.** Select a 360 clip with the playhead over it and the monitor aims its
+camera instead of moving the clip: **drag** to look around (the world follows the
+pointer), **Shift-drag** to roll, the **wheel** for the field of view, **double-click**
+to reset the view; Alt-drag and Ctrl-wheel keep the monitor's own pan and zoom. The
+Inspector's **360 camera** section has Yaw / Pitch / Roll / Field of view (◆ keys like
+every prop: a keyed channel keys at the playhead, an unkeyed one changes its value),
+**Flat** / **Little planet**, named **Views** (Forward, Back, Down, Little planet,
+Reset), a **Drag turns the camera** switch that hands the monitor back to the clip's
+transform, and a map of the whole sphere with the frame outlined: click it to aim the
+camera there. Each gesture is one undo step. `/api/presence` reports a selected 360
+clip's camera as `view360` (yaw, pitch, roll, fov, projection at the playhead).
+
 **Where the files come from.** The station's `scripts/insta360/ingest360.py` turns a
 folder of Insta360 X3 recordings (`VID_…_00_….insv` + `VID_…_10_….insv`) into
 one panorama per recording (1920×960, horizon levelled, with sound) and its sidecar,

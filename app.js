@@ -96,6 +96,8 @@ const ANIMATABLE = ["x", "y", "scale", "rotation", "opacity", "volume", "pan", "
   "viewYaw", "viewPitch", "viewRoll", "viewFov"];
 /* 360 clips: the view module (view360.js). viewYaw keys turn the short way round. */
 const View360 = self.FableCutView360;
+// the monitor's 360 camera tool (see "360 CAMERA"): on unless the user switched it off in this browser
+const view360Ui = { look: (() => { try { return localStorage.getItem("fc.view360.look") !== "0"; } catch { return true; } })(), drag: null, wheelAt: 0 };
 const TRANSITIONS = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down",
   "zoom", "wipe", "wipe-right", "wipe-up", "wipe-down", "iris", "spin", "blur", "whip",
   "glitch", "pop"];
@@ -6408,7 +6410,8 @@ els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
     const sel = selectedClips().map((c) => {
       const m = c.mediaId ? getMedia(c.mediaId) : null;
       return { id: c.id, name: c.name, kind: c.kind, track: c.track, start: c.start, duration: c.duration,
-        in: c.in, speed: (c.props && c.props.speed) || 1, file: m ? m.name : null, src: m ? m.src : null };
+        in: c.in, speed: (c.props && c.props.speed) || 1, file: m ? m.name : null, src: m ? m.src : null,
+        ...(is360Clip(c) ? { view360: View360.viewOf(propsAtPlayhead(c)), lookMode: view360Ui.look } : {}) };
     });
     const under = project.clips.filter((c) => c.track && c.track[0] === "V" && c.start <= state.time && state.time < c.start + c.duration)
       .map((c) => ({ id: c.id, name: c.name, track: c.track }));
@@ -7542,6 +7545,7 @@ function renderInspector(lite) {
       + (p.matte ? row("Matte track", `<select data-k="matteTrack">${opts(p.matteTrack)}</select>`, "matteTrack")
         + (clipMatte(c) ? "" : `<div class="insp-note">No video track above to take the matte from — pick one.</div>`) : "");
   };
+  if (is360Clip(c)) html += view360SectionHtml(c, p, row);
   if (c.kind === "adjust") {
     html += `<div class="insp-section"><h3>Adjustment layer</h3>
       ${slider("opacity", 0, 1, 0.01, p.opacity)}
@@ -7584,7 +7588,7 @@ function renderInspector(lite) {
       ${check("Flip V", "flipV", p.flipV)}
     </div>`;
   }
-  if ((c.kind === "video" || c.kind === "image") && typeof Reframe !== "undefined") {
+  if ((c.kind === "video" || c.kind === "image") && typeof Reframe !== "undefined" && !is360Clip(c)) {
     const m = getMedia(c.mediaId);
     const shape = m && m.width > 0 && m.height > 0 && Math.abs(m.width / m.height - project.width / project.height) > 0.01;
     if (shape || p.reframe) {
@@ -13825,6 +13829,177 @@ function endCanvasDrag(e) {
 }
 els.preview.addEventListener("pointerup", endCanvasDrag);
 els.preview.addEventListener("pointercancel", endCanvasDrag);
+
+/* ═══════════ 360 CAMERA — aim a 360 clip's virtual camera (view360.js, sphere.js) ═══════════
+   With a 360 clip selected and the playhead over it, the monitor turns its camera
+   instead of moving the clip: drag looks around (the world follows the pointer),
+   Shift-drag rolls, the wheel changes the field of view, a double-click resets the
+   view. Alt-drag and Ctrl-wheel keep the monitor's own pan and zoom, and the
+   Inspector's "Drag turns the camera" switch hands the monitor back to the clip's
+   transform. Like every other prop: a channel with keys keys at the playhead, one
+   without changes its value; each gesture is one undo step. */
+function is360Clip(c) { return !!c && c.kind === "video" && View360.isSpherical(getMedia(c.mediaId)); }
+function view360LookOn(c) {
+  return view360Ui.look && is360Clip(c) && !isSourceMode() && playheadOverClip(c)
+    && !maskEditActive(c) && !shapeEditActive(c) && !(trackUi.tool && trackUi.clip === c.id);
+}
+/** Write view props the way the Inspector does (setAnimProp); a projection switch keeps keyed angles in its range. */
+function setView360(c, set) {
+  let ok = true;
+  const cur = c.props.viewProjection || "flat";
+  if (set.viewProjection && set.viewProjection !== cur) {
+    c.props.viewProjection = set.viewProjection;
+    const [lo, hi] = View360.FOV[set.viewProjection];
+    for (const k of c.keyframes?.viewFov || []) k.v = clamp(k.v, lo, hi);
+    if (c.props.viewFov != null) c.props.viewFov = clamp(+c.props.viewFov, lo, hi);
+    inspPropGen++; state.dirtyTimeline = true;
+  }
+  const proj = c.props.viewProjection || "flat";
+  for (const k of View360.KEYS) {
+    if (!(k in set)) continue;
+    let v = +set[k];
+    if (k === "viewYaw") v = View360.wrap180(v);
+    else if (k === "viewPitch") v = clamp(v, ...View360.PITCH);
+    else if (k === "viewRoll") v = View360.wrap180(v);
+    else if (k === "viewFov") v = clamp(v, ...View360.FOV[proj]);
+    ok = setAnimProp(c, k, +v.toFixed(2)) && ok;
+  }
+  return ok;
+}
+const view360Keyed = (c) => View360.KEYS.some((k) => c.keyframes?.[k]?.length);
+els.preview.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.altKey) return;
+  const c = getClip(state.selId);
+  if (!view360LookOn(c)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (isGroupLocked(c)) { toastLocked(); return; }
+  if (state.playing && view360Keyed(c)) pause();   // keys land at the playhead: hold it still
+  view360Ui.drag = { id: c.id, x: e.clientX, y: e.clientY, v: View360.viewOf(propsAtPlayhead(c)), roll: e.shiftKey, moved: false };
+  try { els.preview.setPointerCapture(e.pointerId); } catch { }
+  els.preview.style.cursor = "grabbing";
+}, true);
+els.preview.addEventListener("pointermove", (e) => {
+  const d = view360Ui.drag;
+  if (!d) {
+    if (!e.buttons && !e.altKey && view360LookOn(getClip(state.selId))) { els.preview.style.cursor = "grab"; e.stopImmediatePropagation(); }
+    return;
+  }
+  e.preventDefault(); e.stopImmediatePropagation();
+  const c = getClip(d.id);
+  if (!c) return;
+  if (!d.moved) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 2) return;
+    pushUndo(); d.moved = true;
+  }
+  const r = els.preview.getBoundingClientRect(), dx = (e.clientX - d.x) / Math.max(1, r.width), dy = (e.clientY - d.y) / Math.max(1, r.height);
+  let set;
+  if (d.roll) set = { viewRoll: d.v.roll + dx * 180 };
+  else {
+    // the point under the pointer stays under it: degrees per frame width = the field of view
+    const hf = d.v.projection === "planet" ? 120 : d.v.fov;
+    const vf = 2 * Math.atan(Math.tan(hf * Math.PI / 360) * r.height / Math.max(1, r.width)) * 180 / Math.PI;
+    set = { viewYaw: d.v.yaw - dx * hf, viewPitch: d.v.pitch + dy * Math.min(vf, 170) };
+  }
+  if (!setView360(c, set)) toast("Move the playhead over the clip to edit its keyframes");
+}, true);
+function endView360Drag(e) {
+  const d = view360Ui.drag;
+  if (!d) return;
+  view360Ui.drag = null;
+  e.stopImmediatePropagation();
+  try { els.preview.releasePointerCapture(e.pointerId); } catch { }
+  els.preview.style.cursor = "grab";
+  if (d.moved) { scheduleSave(); syncInspectorPlayhead(); }
+}
+els.preview.addEventListener("pointerup", endView360Drag, true);
+els.preview.addEventListener("pointercancel", endView360Drag, true);
+els.preview.addEventListener("wheel", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;   // the monitor's own zoom
+  const c = getClip(state.selId);
+  if (!view360LookOn(c)) return;
+  e.preventDefault(); e.stopPropagation();
+  if (isGroupLocked(c)) { toastLocked(); return; }
+  const now = performance.now();
+  if (now - view360Ui.wheelAt > 600) pushUndo();   // a burst of wheel ticks is one undo step
+  view360Ui.wheelAt = now;
+  const v = View360.viewOf(propsAtPlayhead(c));
+  if (!setView360(c, { viewFov: v.fov * Math.exp(e.deltaY * 0.0012) })) toast("Move the playhead over the clip to edit its keyframes");
+  scheduleSave(); syncInspectorPlayhead();
+}, { passive: false });
+els.preview.addEventListener("dblclick", (e) => {
+  const c = getClip(state.selId);
+  if (!view360LookOn(c) || e.altKey) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (isGroupLocked(c)) { toastLocked(); return; }
+  pushUndo();
+  if (!setView360(c, { ...View360.DEFAULTS })) toast("Move the playhead over the clip to edit its keyframes");
+  scheduleSave(); renderInspector();
+}, true);
+/** The Inspector's "360 camera" section: angles (keyframable), projection, named views, the sphere map. */
+function view360SectionHtml(c, p, row) {
+  const v = View360.viewOf(p), [lo, hi] = View360.FOV[v.projection];
+  const rng = (k, label, min, max, step, val) => row(label,
+    `<input type="range" data-k="${k}" min="${min}" max="${max}" step="${step}" value="${fmtInspNum(val, step)}" title="Ctrl/Cmd-click: reset to default">
+     <span class="val" data-val="${k}" data-unit="°">${fmtInspNum(val, step)}°</span>`, k);
+  const btn = (attr, label, title, on) => `<button type="button" class="btn tiny${on ? " on" : ""}" ${attr} title="${title}">${label}</button>`;
+  return `<div class="insp-section" data-v360><h3>360 camera</h3>
+    ${rng("viewYaw", "Yaw", -180, 180, 0.5, v.yaw)}
+    ${rng("viewPitch", "Pitch", -90, 90, 0.5, v.pitch)}
+    ${rng("viewRoll", "Roll", -180, 180, 0.5, v.roll)}
+    ${rng("viewFov", "Field of view", lo, hi, 1, v.fov)}
+    ${row("Projection", `<span class="insp-ctrls">${btn('data-v360-proj="flat"', "Flat", "An ordinary camera", v.projection === "flat")}${btn('data-v360-proj="planet"', "Little planet", "Stereographic: straight down with a wide angle", v.projection === "planet")}</span>`)}
+    ${row("Views", `<span class="insp-ctrls" style="flex-wrap:wrap">${Object.entries(View360.PRESETS).map(([id, pr]) => btn(`data-v360-preset="${id}"`, pr.label, `Set the camera: ${pr.label.toLowerCase()} (keys at the playhead where the clip has keys)`)).join("")}${btn("data-v360-reset", "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span>`)}
+    ${row("Monitor", `<label class="insp-check" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-v360-look ${view360Ui.look ? "checked" : ""}> Drag turns the camera</label>`)}
+    <canvas data-v360-map width="360" height="180" style="display:block;width:100%;aspect-ratio:2/1;margin:6px 0 2px;border-radius:6px;background:#111;cursor:crosshair" title="The whole sphere; the yellow outline is the frame. Click to aim the camera there."></canvas>
+    <div class="insp-note">On the monitor: drag to look around · Shift-drag: roll · wheel: field of view · double-click: reset. Alt-drag and Ctrl-wheel pan and zoom the monitor. Click the map to aim the camera.</div>
+  </div>`;
+}
+els.inspector.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-v360-proj],[data-v360-preset],[data-v360-reset],[data-v360-map]");
+  if (!b) return;
+  const c = getClip(state.selId);
+  if (!is360Clip(c)) return;
+  if (isGroupLocked(c)) { toastLocked(); return; }
+  let set;
+  if (b.dataset.v360Map != null) {
+    const r = b.getBoundingClientRect(), u = (e.clientX - r.left) / Math.max(1, r.width), v = (e.clientY - r.top) / Math.max(1, r.height);
+    set = View360.lookAt(clamp(u, 0, 1), clamp(v, 0, 1));
+    if ((c.props.viewProjection || "flat") === "planet") delete set.viewPitch;   // a planet stays a planet: only turn it
+  } else if (b.dataset.v360Proj) set = b.dataset.v360Proj === "planet" ? View360.PRESETS.planet.set : { viewProjection: "flat", viewPitch: 0, viewFov: 90 };
+  else if (b.dataset.v360Preset) set = (View360.PRESETS[b.dataset.v360Preset] || {}).set;
+  else set = { ...View360.DEFAULTS };
+  if (!set) return;
+  pushUndo();
+  if (!setView360(c, set)) toast("Move the playhead over the clip to edit its keyframes");
+  scheduleSave();
+  if (b.dataset.v360Map != null) syncInspectorPlayhead(); else renderInspector();
+});
+els.inspector.addEventListener("change", (e) => {
+  if (!e.target.matches("[data-v360-look]")) return;
+  view360Ui.look = e.target.checked;
+  localStorage.setItem("fc.view360.look", view360Ui.look ? "1" : "0");
+  els.preview.style.cursor = "";
+});
+/** The sphere map: the clip's panorama frame and the outline of what the camera frames now. */
+function drawView360Map() {
+  const cv = els.inspector.querySelector("[data-v360-map]"), c = getClip(state.selId);
+  if (!cv || !is360Clip(c) || document.hidden) return;
+  const x = cv.getContext("2d"), W = cv.width, H = cv.height, el = getClipEl(c);
+  x.fillStyle = "#111"; x.fillRect(0, 0, W, H);
+  if (el && el.videoWidth) { try { x.drawImage(el, 0, 0, W, H); } catch { } }
+  const v = View360.viewOf(evalProps(c, clamp(state.time, c.start, c.start + c.duration - 1e-3)));
+  const pts = View360.frameOutline(v, project.width || 1080, project.height || 1920, 16);
+  x.lineWidth = 2; x.strokeStyle = "#ffd166"; x.beginPath();
+  let prev = null;
+  for (const [u, w] of pts.concat([pts[0]])) {
+    if (prev == null || Math.abs(u - prev) > 0.5) x.moveTo(u * W, w * H); else x.lineTo(u * W, w * H);   // across the seam: lift the pen
+    prev = u;
+  }
+  x.stroke();
+  const [cu, cw] = View360.sampleOf(v, (project.width || 1080) / 2, (project.height || 1920) / 2, project.width || 1080, project.height || 1920);
+  x.fillStyle = "#ffd166"; x.beginPath(); x.arc(cu * W, cw * H, 4, 0, Math.PI * 2); x.fill();
+}
+setInterval(drawView360Map, 150);
 
 function drawClip(c, W, H, t, asMatte = false) {
   if (c.kind === "null") return;   // a null only carries a transform for its children

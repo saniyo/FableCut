@@ -167,5 +167,40 @@
     return [lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI];
   }
 
-  return { DEFAULTS, KEYS, PROJECTIONS, FOV, PITCH, ROLL, wrap180, lerpYaw, lerpChannel, isSpherical, normalizeSpherical, checkView, viewOf, channelAt, viewAt, viewMatrix, rayOf, sampleOf };
+  /** Panorama point (u, v: 0…1, v down) → the direction it shows, in the panorama's frame. */
+  function directionOf(u, v) {
+    const lon = (u - 0.5) * 2 * Math.PI, lat = (0.5 - v) * Math.PI;
+    return [Math.cos(lat) * Math.sin(lon), -Math.sin(lat), Math.cos(lat) * Math.cos(lon)];
+  }
+  /** Direction → panorama point [u, v]. */
+  function panoOf(d) {
+    const n = Math.hypot(d[0], d[1], d[2]) || 1;
+    return [Math.atan2(d[0], d[2]) / (2 * Math.PI) + 0.5, 0.5 - Math.asin(Math.max(-1, Math.min(1, -d[1] / n))) / Math.PI];
+  }
+  /** The yaw and pitch that put panorama point (u, v) in the middle of the frame. */
+  function lookAt(u, v) {
+    return { viewYaw: +wrap180((u - 0.5) * 360).toFixed(2), viewPitch: +Math.max(PITCH[0], Math.min(PITCH[1], (0.5 - v) * 180)).toFixed(2) };
+  }
+  /** Panorama points along the frame's border (w × h), for drawing it on a map of the whole sphere. */
+  function frameOutline(view, w, h, steps = 24) {
+    const pts = [];
+    const edge = (x0, y0, x1, y1) => {
+      for (let i = 0; i < steps; i++) {
+        const k = i / steps;
+        pts.push(sampleOf(view, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, w, h));
+      }
+    };
+    edge(0, 0, w, 0); edge(w, 0, w, h); edge(w, h, 0, h); edge(0, h, 0, 0);
+    return pts;
+  }
+  /** Named views (the editor's buttons; later the agent's presets): a camera to set on a clip. */
+  const PRESETS = {
+    forward: { label: "Forward", set: { viewYaw: 0, viewPitch: 0, viewRoll: 0, viewFov: 90, viewProjection: "flat" } },
+    back: { label: "Back", set: { viewYaw: 180, viewPitch: 0, viewRoll: 0, viewFov: 90, viewProjection: "flat" } },
+    down: { label: "Down", set: { viewPitch: -60, viewRoll: 0, viewFov: 100, viewProjection: "flat" } },
+    planet: { label: "Little planet", set: { viewPitch: -90, viewRoll: 0, viewFov: 260, viewProjection: "planet" } },
+  };
+
+  return { DEFAULTS, KEYS, PROJECTIONS, FOV, PITCH, ROLL, PRESETS, wrap180, lerpYaw, lerpChannel, isSpherical, normalizeSpherical, checkView, viewOf, channelAt, viewAt,
+    viewMatrix, rayOf, sampleOf, directionOf, panoOf, lookAt, frameOutline };
 });

@@ -181,3 +181,38 @@ test("sphere.js: the CPU projection samples the panorama where view360 says; no 
   const warn = console.warn; console.warn = () => {};
   try { assert.equal(Sphere.render({}, view, 10, 10, 1), null); assert.equal(Sphere.supported(), false); } finally { console.warn = warn; }
 });
+
+test("view360 map helpers: the frame's centre aims back to its own yaw / pitch; presets are valid views", () => {
+  for (const view of [{ yaw: 30, pitch: -20 }, { yaw: -170, pitch: 60 }, { yaw: 179, pitch: 0 }]) {
+    const v = { roll: 0, fov: 90, projection: "flat", ...view };
+    const [u, w] = View360.sampleOf(v, 540, 960, 1080, 1920);
+    const back = View360.lookAt(u, w);
+    near(back.viewYaw, view.yaw, 0.01); near(back.viewPitch, view.pitch, 0.01);
+    const d = View360.directionOf(u, w), pu = View360.panoOf(d);
+    near(pu[0], u, 1e-9); near(pu[1], w, 1e-9);
+  }
+  const pts = View360.frameOutline({ yaw: 0, pitch: 0, roll: 0, fov: 90, projection: "flat" }, 1080, 1920, 8);
+  assert.equal(pts.length, 32);
+  assert.ok(pts.every(([u, w]) => u >= 0 && u <= 1 && w >= 0 && w <= 1));
+  near(pts[0][0], 0.5 - 45 / 360, 1e-9);                       // the top-left corner sits fov/2 left of centre in longitude
+  for (const [id, pr] of Object.entries(View360.PRESETS))
+    assert.doesNotThrow(() => View360.checkView({ kind: "video", props: { ...View360.DEFAULTS, ...pr.set } }), id);
+});
+
+test("the monitor's 360 tool writes views like the Inspector: yaw wraps, pitch clamps, a projection switch keeps keyed angles in range", () => {
+  const body = slice("function setView360(", "const view360Keyed");
+  const state = {}; let gen = 0;
+  const setView360 = new Function("View360", "clamp", "setAnimProp", "state", "bump", body.replace("inspPropGen++", "bump()") + "\nreturn setView360;")(
+    View360, (v, a, b) => Math.min(b, Math.max(a, v)), (c, k, v) => { c.props[k] = v; return true; }, state, () => gen++);
+  const c = { props: { ...DEFAULT_PROPS }, keyframes: { viewFov: [{ t: 0, v: 30 }, { t: 2, v: 140 }] } };
+  setView360(c, { viewYaw: 200, viewPitch: 120, viewRoll: -190 });
+  assert.equal(c.props.viewYaw, -160); assert.equal(c.props.viewPitch, 90); assert.equal(c.props.viewRoll, 170);
+  setView360(c, View360.PRESETS.planet.set);
+  assert.equal(c.props.viewProjection, "planet");
+  assert.deepEqual(c.keyframes.viewFov.map((k) => k.v), [60, 140]);   // 30° is no planet: brought into 60…330
+  assert.equal(c.props.viewFov, 260);
+  setView360(c, { viewProjection: "flat" });
+  assert.equal(c.props.viewFov, 150);                                 // 260° is no flat view: 20…150
+  assert.ok(gen > 0);
+  assert.doesNotThrow(() => View360.checkView({ kind: "video", ...c }));
+});
