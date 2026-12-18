@@ -56,7 +56,8 @@ void main() {
     if (gl || failed) return !!gl;
     try {
       cv = document.createElement("canvas");
-      const opts = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, premultipliedAlpha: false };
+      const opts = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, premultipliedAlpha: false,
+        powerPreference: "high-performance" };   // the discrete GPU where the browser lets a page ask for it
       gl = cv.getContext("webgl2", opts);
       isGL2 = !!gl;
       if (!gl) gl = cv.getContext("webgl", opts) || cv.getContext("experimental-webgl", opts);

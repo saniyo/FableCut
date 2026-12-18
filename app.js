@@ -6419,7 +6419,8 @@ els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
       focus: state.selId || null, selected: sel, underPlayhead: under, revision: project.revision,
       clipWindow: slipPop ? { clip: slipPop.clip, mode: slipPop.mode() } : null,
       undoDepth: runtime.undo.length, inOut: [project.inPoint ?? null, project.outPoint ?? null],
-      caps: { origin: location.origin, secure: isSecureContext, webCodecs: !!state.webCodecs } };
+      caps: { origin: location.origin, secure: isSecureContext, webCodecs: !!state.webCodecs, gpu: gpuState.webgl, gpuWarn: gpuState.warn ? true : undefined,
+        gpuHigh: gpuState.high ? gpuAdapterName(gpuState.high) : undefined } };
     const sig = JSON.stringify({ ...body, time: state.playing ? Math.round(state.time * 2) / 2 : body.time });
     if (sig === last) return;
     last = sig;
@@ -6635,6 +6636,7 @@ function startClipGesture(e, c, mode, collapseOnClick) {
 let slipPop = null;
 const CW_PREFS = "fc.clipwin";
 const cwPrefs = (() => { try { return JSON.parse(localStorage.getItem(CW_PREFS) || "{}") || {}; } catch { return {}; } })();
+if (cwPrefs.v !== 2) { for (const k of ["x", "y", "w", "h"]) delete cwPrefs[k]; cwPrefs.v = 2; }   // the first windows were too small: start over at the new size
 function cwSavePrefs() { try { localStorage.setItem(CW_PREFS, JSON.stringify(cwPrefs)); } catch { } }
 function closeSlipPreview() {
   if (!slipPop) return;
@@ -6673,19 +6675,20 @@ function openSlipPreview(c0, clientX) {
       </span>
       <button type="button" class="btn tiny cw-close" title="Close (Esc)">✕</button></div>
     <div class="cw-view"><canvas></canvas><div class="cw-frame" hidden></div><div class="cw-box" hidden></div><div class="cw-target" hidden></div><div class="cw-msg" hidden></div></div>
-    <div class="cw-strip"><div class="cw-win"></div><div class="cw-keys"></div><div class="cw-ph" hidden></div></div>
+    <div class="cw-strip"><div class="cw-win"></div><div class="cw-keys"></div><div class="cw-ph" hidden></div></div><div class="cw-state"></div>
     <div class="cw-body"></div><div class="cw-resize" title="Drag to resize"></div>`;
   document.body.appendChild(el);
   const $ = (q) => el.querySelector(q);
   const view = $(".cw-view"), cv = $(".cw-view canvas"), frameBox = $(".cw-frame"), msg = $(".cw-msg"), strip = $(".cw-strip"),
     winBox = $(".cw-win"), keysBox = $(".cw-keys"), phBox = $(".cw-ph"), body = $(".cw-body"), title = $(".cw-title"),
-    boxEl = $(".cw-box"), marker = $(".cw-target");
+    boxEl = $(".cw-box"), marker = $(".cw-target"), stateLine = $(".cw-state");
   const ctx = cv.getContext("2d");
   const video = document.createElement("video");     // Moment plays the clip's window on its own
   video.muted = true; video.playsInline = true; video.preload = "auto"; video.src = mediaPlaySrc(m);
   // place and size: as last time (kept on screen), else over the clip
   const vwH = window.innerHeight, vwW = window.innerWidth;
-  const W0 = clamp(+cwPrefs.w || 380, 260, vwW - 16), H0 = clamp(+cwPrefs.h || Math.round(vwH * 0.72), 300, vwH - 16);
+  // a big picture by default: about 37 % of the screen's width, most of its height
+  const W0 = clamp(+cwPrefs.w || Math.round(vwW * 0.37), 300, vwW - 16), H0 = clamp(+cwPrefs.h || Math.round(vwH * 0.86), 360, vwH - 16);
   Object.assign(el.style, { width: W0 + "px", height: H0 + "px" });
   const X0 = cwPrefs.x != null ? +cwPrefs.x : r0.left + r0.width / 2 - W0 / 2, Y0 = cwPrefs.y != null ? +cwPrefs.y : r0.top - H0 - 10;
   el.style.left = clamp(X0, 6, vwW - W0 - 6) + "px";
@@ -6711,7 +6714,7 @@ function openSlipPreview(c0, clientX) {
     viewYaw: { label: "Yaw", min: -180, max: 180, step: 0.5, unit: "°", def: 0, kf: true, get: () => vNow().yaw },
     viewPitch: { label: "Pitch", min: -90, max: 90, step: 0.5, unit: "°", def: 0, kf: true, get: () => vNow().pitch },
     viewRoll: { label: "Roll", min: -180, max: 180, step: 0.5, unit: "°", def: 0, kf: true, get: () => vNow().roll },
-    viewFov: { label: "Field of view", min: () => View360.FOV[vNow().projection][0], max: () => View360.FOV[vNow().projection][1],
+    viewFov: { label: "FOV", title: "Field of view: the frame's horizontal angle (°)", min: () => View360.FOV[vNow().projection][0], max: () => View360.FOV[vNow().projection][1],
       step: 1, unit: "°", def: 90, kf: true, get: () => vNow().fov },
     x: { label: "Position X", min: -cw, max: cw, step: 1, unit: "px", def: 0, kf: true, get: () => +propsAtPlayhead(C()).x || 0 },
     y: { label: "Position Y", min: -ch, max: ch, step: 1, unit: "px", def: 0, kf: true, get: () => +propsAtPlayhead(C()).y || 0 },
@@ -6755,7 +6758,7 @@ function openSlipPreview(c0, clientX) {
     const r = ROWS[k], mn = rngOf(r, "min"), mx = rngOf(r, "max");
     const sl = r.log ? `<input type="range" data-cw="${k}" min="${Math.log2(mn)}" max="${Math.log2(mx)}" step="0.01">`
       : `<input type="range" data-cw="${k}" min="${mn}" max="${mx}" step="${r.step}">`;
-    return `<div class="insp-row"><label title="${r.label} (${r.unit})">${r.label}</label>${sl}
+    return `<div class="insp-row"><label title="${r.title || `${r.label} (${r.unit})`}">${r.label}</label>${sl}
       <input type="number" data-cwn="${k}" min="${mn}" max="${mx}" step="${r.step}" title="${r.label}, ${r.unit}">
       <button type="button" class="kf-btn" data-cwreset="${k}" title="Reset to ${r.def}${r.unit === "px" ? " px" : r.unit}">↺</button>
       ${r.kf ? `<button type="button" class="kf-btn" data-cwkf="${k}" title="Set or remove a keyframe at the playhead">◆</button>` : `<span class="cw-kf-gap"></span>`}</div>`;
@@ -6954,7 +6957,7 @@ function openSlipPreview(c0, clientX) {
     const bw = Math.max(1, Math.round(R.vr.width * dpr)), bh = Math.max(1, Math.round(R.vr.height * dpr));
     if (cv.width !== bw) cv.width = bw;
     if (cv.height !== bh) cv.height = bh;
-    const src = mode === "moment" ? video : getClipEl(c);
+    const own = getClipEl(c), src = mode === "moment" && video.readyState >= 2 ? video : own;
     marker.hidden = !(mode === "track" && trk.pt);
     if (trk.pt) { const R0 = contentRect(); Object.assign(marker.style, { left: R0.x + trk.pt.u * R0.w + "px", top: R0.y + trk.pt.v * R0.h + "px" }); }
     const ready = !!src && src.videoWidth > 0 && src.readyState >= 2;
@@ -6968,7 +6971,7 @@ function openSlipPreview(c0, clientX) {
       if (ready) {
         const rx = R.x * dpr, ry = R.y * dpr, rw = R.w * dpr, rh = R.h * dpr;
         if (is360) {
-          const t = mode === "moment" ? c.start + momentLocal() : state.time;
+          const t = mode === "moment" && src === video ? c.start + momentLocal() : state.time;
           const shot = FableCutSphere.render(src, View360.viewOf(evalProps(c, t)), Math.max(1, Math.round(rw)), Math.max(1, Math.round(rh)), src.seeking ? null : src.currentTime);
           if (shot) ctx.drawImage(shot, rx, ry, rw, rh);
           else { ctx.drawImage(src, rx, ry, rw, rh); msg.hidden = false; msg.textContent = "360° view needs WebGL — showing the whole panorama"; }
@@ -6980,7 +6983,9 @@ function openSlipPreview(c0, clientX) {
         frameBox.hidden = false;
       } else frameBox.hidden = true;
       const p = propsAtPlayhead(c), v = is360 ? View360.viewOf(p) : null;
-      title.textContent = `${c.name || "Clip"} · ${mode === "track" ? (trk.run ? `following… ${Math.round(trk.progress * 100)}%` : "click the subject to follow it") : mode === "moment" ? `${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} s of ${m.duration.toFixed(1)} s · ${spd().toFixed(2)}×`
+      title.textContent = c.name || "Clip";
+      title.title = c.name || "";
+      stateLine.textContent = `${mode === "track" ? (trk.run ? `following… ${Math.round(trk.progress * 100)}%` : "click the subject to follow it") : mode === "moment" ? `${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} s of ${m.duration.toFixed(1)} s · ${spd().toFixed(2)}×`
         : is360 ? `yaw ${v.yaw.toFixed(0)}° · pitch ${v.pitch.toFixed(0)}° · fov ${v.fov.toFixed(0)}°` : `x ${Math.round(+p.x || 0)} · y ${Math.round(+p.y || 0)} · ${(+p.scale || 1).toFixed(2)}×`}`;
       winBox.style.left = (100 * c.in / m.duration) + "%";
       winBox.style.width = Math.max(0.8, 100 * span() / m.duration) + "%";
@@ -7063,7 +7068,7 @@ function openSlipPreview(c0, clientX) {
     if (locked()) return;
     const c = C(), now = performance.now();
     if (mode === "track" || (mode === "moment" && !e.shiftKey)) return;
-    if (now - wheelAt > 600) pushUndo();
+    if (now - wheelAt > 1200) pushUndo();   // a burst of wheel clicks is one undo step
     wheelAt = now;
     if (mode === "moment") setSpeed(spd() * Math.pow(2, -Math.sign(e.deltaY || e.deltaX) * 0.05));
     else if (is360) { if (!setView360(c, { viewFov: vNow().fov * Math.exp(e.deltaY * 0.0012) })) toast("Move the playhead over the clip to edit its keyframes"); }
@@ -14153,6 +14158,50 @@ function endCanvasDrag(e) {
 els.preview.addEventListener("pointerup", endCanvasDrag);
 els.preview.addEventListener("pointercancel", endCanvasDrag);
 
+/* ── TSG: which graphics card the editor draws on (Export dialog, 360 camera, presence) ──
+   WebGL names the renderer Chrome uses; WebGPU, where it is on, names the high-performance
+   and the low-power adapter. When they differ and the editor runs on the weaker one, say how
+   to move Chrome to the stronger: a page can't pick the GPU — on Windows it is Chrome's own
+   entry in the Graphics settings. */
+const gpuState = { webgl: null, high: null, low: null, warn: null, done: null };
+function gpuDetect() {
+  if (gpuState.done) return gpuState.done;
+  return (gpuState.done = (async () => {
+    try {
+      const cv = document.createElement("canvas"), gl = cv.getContext("webgl", { powerPreference: "high-performance" });
+      const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+      gpuState.webgl = gl ? String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : null;
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    } catch { }
+    const info = async (pref) => {
+      try {
+        const ad = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: pref });
+        if (!ad) return null;
+        const i = ad.info || (ad.requestAdapterInfo ? await ad.requestAdapterInfo() : null);
+        return i ? { vendor: String(i.vendor || ""), architecture: String(i.architecture || ""), description: String(i.description || "") } : null;
+      } catch { return null; }
+    };
+    gpuState.high = await info("high-performance");
+    gpuState.low = await info("low-power");
+    const h = gpuState.high, l = gpuState.low, w = (gpuState.webgl || "").toLowerCase();
+    if (h && l && h.vendor && l.vendor && h.vendor !== l.vendor && w.includes(l.vendor.toLowerCase()) && !w.includes(h.vendor.toLowerCase()))
+      gpuState.warn = `The editor draws on ${gpuName(gpuState.webgl)}, but ${gpuAdapterName(h)} is in this computer and much faster. Windows: Settings → System → Display → Graphics → Google Chrome → High performance, then restart Chrome.`;
+    return gpuState;
+  })());
+}
+/** "ANGLE (NVIDIA, NVIDIA RTX A2000 Laptop GPU (0x…) Direct3D11 …)" → "NVIDIA RTX A2000 Laptop GPU". */
+function gpuName(r) {
+  const m = /^ANGLE \(([^,]+),\s*(.+?)\s*(\(0x[0-9a-f]+\)|Direct3D|OpenGL|Vulkan|Metal)/i.exec(r || "");
+  return m ? m[2].trim() : (r || "an unknown GPU");
+}
+function gpuAdapterName(i) { return i.description || (i.vendor ? i.vendor.toUpperCase() + (i.architecture ? ` (${i.architecture})` : "") : "a faster GPU"); }
+function gpuNoteHtml() {
+  if (!gpuState.webgl) { gpuDetect().then(() => { const el = els.inspector.querySelector("[data-gpu-note]"); if (el) el.outerHTML = gpuNoteHtml(); }); return `<div class="insp-note" data-gpu-note></div>`; }
+  return `<div class="insp-note" data-gpu-note title="${escapeHtml(gpuState.webgl)}">GPU: ${escapeHtml(gpuName(gpuState.webgl))}</div>`
+    + (gpuState.warn ? `<div class="insp-note" data-gpu-note style="color:#ffd166">${escapeHtml(gpuState.warn)}</div>` : "");
+}
+gpuDetect();
+
 /* ═══════════ 360 CAMERA — aim a 360 clip's virtual camera (view360.js, sphere.js) ═══════════
    With a 360 clip selected and the playhead over it, the monitor turns its camera
    instead of moving the clip: drag looks around (the world follows the pointer),
@@ -14252,7 +14301,7 @@ els.preview.addEventListener("wheel", (e) => {
   e.preventDefault(); e.stopPropagation();
   if (isGroupLocked(c)) { toastLocked(); return; }
   const now = performance.now();
-  if (now - view360Ui.wheelAt > 600) pushUndo();   // a burst of wheel ticks is one undo step
+  if (now - view360Ui.wheelAt > 1200) pushUndo();   // a burst of wheel clicks is one undo step
   view360Ui.wheelAt = now;
   const v = View360.viewOf(propsAtPlayhead(c));
   if (!setView360(c, { viewFov: v.fov * Math.exp(e.deltaY * 0.0012) })) toast("Move the playhead over the clip to edit its keyframes");
@@ -14278,12 +14327,13 @@ function view360SectionHtml(c, p, row) {
     ${rng("viewYaw", "Yaw", -180, 180, 0.5, v.yaw)}
     ${rng("viewPitch", "Pitch", -90, 90, 0.5, v.pitch)}
     ${rng("viewRoll", "Roll", -180, 180, 0.5, v.roll)}
-    ${rng("viewFov", "Field of view", lo, hi, 1, v.fov)}
+    ${rng("viewFov", `<span title="Field of view: the frame's horizontal angle (°)">FOV</span>`, lo, hi, 1, v.fov)}
     ${row("Projection", `<span class="insp-ctrls">${btn('data-v360-proj="flat"', "Flat", "An ordinary camera", v.projection === "flat")}${btn('data-v360-proj="planet"', "Little planet", "Stereographic: straight down with a wide angle", v.projection === "planet")}</span>`)}
     ${row("Views", `<span class="insp-ctrls" style="flex-wrap:wrap">${Object.entries(View360.PRESETS).map(([id, pr]) => btn(`data-v360-preset="${id}"`, pr.label, `Set the camera: ${pr.label.toLowerCase()} (keys at the playhead where the clip has keys)`)).join("")}${btn("data-v360-reset", "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span>`)}
-    ${row("Monitor", `<label class="insp-check" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-v360-look ${view360Ui.look ? "checked" : ""}> Drag turns the camera</label>`)}
+    ${row("Monitor", `<label style="flex:1 1 auto;display:flex;gap:6px;align-items:center;white-space:nowrap;color:var(--text);cursor:pointer" title="On: dragging on the monitor turns this clip's camera. Off: it moves the clip, as for any clip."><input type="checkbox" data-v360-look ${view360Ui.look ? "checked" : ""}> Drag turns the camera</label>`)}
     <canvas data-v360-map width="360" height="180" style="display:block;width:100%;aspect-ratio:2/1;margin:6px 0 2px;border-radius:6px;background:#111;cursor:crosshair" title="The whole sphere; the yellow outline is the frame. Click to aim the camera there."></canvas>
-    <div class="insp-note">On the monitor: drag to look around · Shift-drag: roll · wheel: field of view · double-click: reset. Alt-drag and Ctrl-wheel pan and zoom the monitor. Click the map to aim the camera.</div>
+    <div class="insp-note" title="Alt-drag and Ctrl-wheel still pan and zoom the monitor. Click the map to aim the camera.">Drag: look · Shift: roll · wheel: FOV · double-click: reset</div>
+    ${gpuNoteHtml()}
   </div>`;
 }
 els.inspector.addEventListener("click", (e) => {
@@ -18347,6 +18397,13 @@ async function openExportSetup() {
   if (!project.clips.length) { alert("Timeline is empty — add some clips first."); return; }
   exportSetupOpening = true;
   try { await detectWebCodecs(); } catch { }
+  gpuDetect().then(() => {   // TSG: which graphics card renders
+    const g = document.getElementById("exportGpu");
+    if (!g) return;
+    g.textContent = gpuState.webgl ? `GPU: ${gpuName(gpuState.webgl)}${gpuState.warn ? " — " + gpuState.warn : ""}` : "";
+    g.title = gpuState.webgl || "";
+    g.style.color = gpuState.warn ? "#ffd166" : "";
+  });
   const ef = getExportFrame();
   const fastOk = state.connected && state.ffmpeg;
   // WebCodecs and MediaRecorder encode the full canvas — only Fast crops.

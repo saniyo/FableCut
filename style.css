@@ -4925,3 +4925,4 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 .clipwin .cw-box { position: absolute; border: 1.5px dashed #ffd166; pointer-events: none; }
 .clipwin .cw-target { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid #ffd166; border-radius: 50%; box-shadow: 0 0 0 2px rgba(0, 0, 0, .5); pointer-events: none; }
 .clipwin .cw-trk-status { min-height: 1.3em; color: var(--text); }
+.clipwin .cw-state { flex: 0 0 auto; margin: 4px 10px 0; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -216,3 +216,11 @@ test("the monitor's 360 tool writes views like the Inspector: yaw wraps, pitch c
   assert.ok(gen > 0);
   assert.doesNotThrow(() => View360.checkView({ kind: "video", ...c }));
 });
+
+test("the GPU line names the card from the WebGL renderer string", () => {
+  const gpuName = new Function(slice("function gpuName(", "function gpuAdapterName") + "\nreturn gpuName;")();
+  assert.equal(gpuName("ANGLE (NVIDIA, NVIDIA RTX A2000 Laptop GPU (0x000025B8) Direct3D11 vs_5_0 ps_5_0, D3D11)"), "NVIDIA RTX A2000 Laptop GPU");
+  assert.equal(gpuName("ANGLE (Intel, Intel(R) UHD Graphics (0x00009A60) Direct3D11 vs_5_0 ps_5_0, D3D11)"), "Intel(R) UHD Graphics");
+  assert.equal(gpuName("Apple M2"), "Apple M2");
+  assert.equal(gpuName(null), "an unknown GPU");
+});
