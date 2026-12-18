@@ -6417,6 +6417,7 @@ els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
       .map((c) => ({ id: c.id, name: c.name, track: c.track }));
     const body = { time: +state.time.toFixed(3), playing: !!state.playing, tool: state.tool || "select",
       focus: state.selId || null, selected: sel, underPlayhead: under, revision: project.revision,
+      clipWindow: slipPop ? { clip: slipPop.clip, mode: slipPop.mode() } : null,
       undoDepth: runtime.undo.length, inOut: [project.inPoint ?? null, project.outPoint ?? null],
       caps: { origin: location.origin, secure: isSecureContext, webCodecs: !!state.webCodecs } };
     const sig = JSON.stringify({ ...body, time: state.playing ? Math.round(state.time * 2) / 2 : body.time });
@@ -6603,229 +6604,462 @@ function startClipGesture(e, c, mode, collapseOnClick) {
     } else if (collapseOnClick) {
       selectClip(c.id);
     }
-    if (!moved && mode === "move" && !push && c.kind === "video") openSlipPreview(c);   // TSG
+    if (!moved && mode === "move" && !push && c.kind === "video") openSlipPreview(c, e.clientX);   // TSG: the clip window
     if (runtime.pendingSync) syncFromServer();
   };
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
 }
 
-/* ── TSG: Slip preview — a small player over the clicked clip ──
-   Drag in it left/right to slip the clip through its source (same place and
-   length on the timeline, another moment). The bar below is the whole source
-   with the clip's window lit; click or drag it to put the window there. */
+/* ── TSG: Clip window — a click on a video clip opens it over the clip ──
+   Three modes, picked in its header (remembered in this browser; a 360 clip
+   opens in Camera the first time):
+   · Moment — the clip's window through its file: drag across the picture or the
+     strip of the whole file to slip it (same place and length on the timeline,
+     another moment), ±frame, speed and In with sliders and number fields. It plays
+     the clip's window round and round; a 360 clip shows its camera, not the sphere.
+   · Camera — the frame at the playhead, the same picture as the program monitor;
+     the strip moves the playhead inside the clip. A 360 clip: drag turns the camera,
+     Shift-drag rolls, the wheel sets the field of view, double-click resets; yaw /
+     pitch / roll / field of view, projection, named views and the sphere map. An
+     ordinary clip: the whole source with the project frame on it — drag moves the
+     frame, the wheel scales; X / Y / scale, Fill and Fit.
+   · Track — follow a subject (next step).
+   Every value has a slider, a number field, a reset and (when it animates) a ◆ key
+   at the playhead; keyed values key, the strip marks the keys, ◀◆ ◆▶ jump between
+   them. Everything goes through the editor's own setters, undo and save. The window
+   moves by its header and resizes by its corner. */
 let slipPop = null;
+const CW_PREFS = "fc.clipwin";
+const cwPrefs = (() => { try { return JSON.parse(localStorage.getItem(CW_PREFS) || "{}") || {}; } catch { return {}; } })();
+function cwSavePrefs() { try { localStorage.setItem(CW_PREFS, JSON.stringify(cwPrefs)); } catch { } }
 function closeSlipPreview() {
   if (!slipPop) return;
+  cancelAnimationFrame(slipPop.raf);
   try { slipPop.video.pause(); slipPop.video.removeAttribute("src"); slipPop.video.load(); } catch { }
+  try { slipPop.ro.disconnect(); } catch { }
   slipPop.el.remove();
-  document.removeEventListener("pointerdown", slipPop.outside, true);
   document.removeEventListener("keydown", slipPop.esc, true);
   slipPop = null;
 }
-function openSlipPreview(c) {
+function openSlipPreview(c0, clientX) {
   closeSlipPreview();
-  const m = getMedia(c.mediaId);
-  const div = els.tracks.querySelector(`.clip[data-id="${c.id}"]`);
+  const id = c0.id, m = getMedia(c0.mediaId);
+  const div = els.tracks.querySelector(`.clip[data-id="${id}"]`);
   if (!m || !div || !(m.duration > 0)) return;
-  const fps = projectFps();
-  const spd = () => clipSpeed(c);
-  const span = () => c.duration * spd();              // source seconds the clip shows
-  const cw = project.width || 1080, ch = project.height || 1920;
-  const aspect = m.width && m.height ? m.width / m.height : 9 / 16;
-  const H = Math.round(clamp(window.innerHeight * 0.55, 320, 600)), W = Math.max(240, Math.round(H * aspect));
-  const btn = (k, t, title) => `<button type="button" data-k="${k}" title="${title}" style="background:#2a2a36;color:#eee;border:1px solid #444;border-radius:5px;padding:2px 7px;cursor:pointer">${t}</button>`;
+  const C = () => getClip(id);                         // undo swaps clip objects: always look it up
+  const is360 = is360Clip(c0);
+  const fps = projectFps(), cw = project.width || 1080, ch = project.height || 1920;
+  const spd = () => clipSpeed(C()), span = () => C().duration * spd();
+  let mode = is360 && !cwPrefs.seen360 ? "camera" : (cwPrefs.mode === "camera" ? "camera" : "moment");
+  if (is360) { cwPrefs.seen360 = true; cwSavePrefs(); }
+  // the playhead over the clip (where it was clicked), so Camera edits the frame the monitor shows
+  const r0 = div.getBoundingClientRect();
+  if (!playheadOverClip(c0)) setTime(c0.start + clamp(clientX != null ? (clientX - r0.left) / Math.max(1, r0.width) * c0.duration : 0, 0, c0.duration - 1 / fps));
+
   const el = document.createElement("div");
-  el.className = "tsg-slip-pop";
-  Object.assign(el.style, { position: "fixed", zIndex: 9998, width: W + "px", padding: "8px", background: "#16161c",
-    border: "1px solid #7a5cff", borderRadius: "10px", boxShadow: "0 8px 30px rgba(0,0,0,.6)", userSelect: "none",
-    touchAction: "none", font: "11px/1.35 system-ui,sans-serif", color: "#ddd" });
-  el.innerHTML = `<div class="h" style="margin-bottom:5px"></div>`
-    + `<div class="vw" style="position:relative;height:${H}px;border-radius:6px;overflow:hidden;background:#000">`
-    + `<video muted playsinline preload="auto" style="width:100%;height:100%;object-fit:cover;cursor:ew-resize"></video>`
-    + `<div class="crop" style="position:absolute;border:2px solid #ffcc33;box-shadow:0 0 0 999px rgba(0,0,0,.45);pointer-events:none"></div></div>`
-    + `<div class="bar" style="position:relative;height:14px;margin-top:6px;background:#2a2a33;border-radius:4px;cursor:pointer" title="Усе вихідне відео; клік/тяг — поставити вікно кліпу сюди">`
-    + `<div class="win" style="position:absolute;top:0;bottom:0;background:#7a5cff;border-radius:4px"></div></div>`
-    + `<div style="display:flex;gap:4px;align-items:center;margin-top:6px;flex-wrap:wrap">`
-    + btn("play", "⏯", "Пауза / програвання (пробіл)") + btn("prev", "◀ кадр", "Зсунути на кадр раніше (←)") + btn("next", "кадр ▶", "Зсунути на кадр пізніше (→)")
-    + `<span style="margin-left:6px">Швидкість</span><input class="spd" type="range" min="-2" max="2" step="0.01" style="flex:1;min-width:70px">`
-    + `<span class="spv" style="width:40px;text-align:right"></span></div>`
-    + `<div style="display:flex;gap:4px;margin-top:5px;flex-wrap:wrap">`
-    + btn("z1", "зум 1×", "Повний кадр") + btn("s1", "швидкість 1×", "Звичайна швидкість") + btn("close", "✕", "Закрити (Esc)")
-    + `<span style="opacity:.7;margin-left:4px">тяг у рамці — зсунути кадр · тяг поза рамкою ← → — момент · колесо зум · Shift+колесо швидкість</span></div>`;
+  el.className = "clipwin";
+  el.innerHTML = `<div class="cw-head"><span class="cw-title"></span>
+      <span class="btn-group cw-modes">
+        <button type="button" class="btn tiny" data-mode="moment" title="Slip the clip through its file, its speed and In">Moment</button>
+        <button type="button" class="btn tiny" data-mode="camera" title="${is360 ? "Aim the 360 camera" : "Frame the picture: position and scale"}">Camera</button>
+        <button type="button" class="btn tiny" data-mode="track" disabled title="Follow a subject — coming next">Track</button>
+      </span>
+      <button type="button" class="btn tiny cw-close" title="Close (Esc)">✕</button></div>
+    <div class="cw-view"><canvas></canvas><div class="cw-frame" hidden></div><div class="cw-msg" hidden></div></div>
+    <div class="cw-strip"><div class="cw-win"></div><div class="cw-keys"></div><div class="cw-ph" hidden></div></div>
+    <div class="cw-body"></div><div class="cw-resize" title="Drag to resize"></div>`;
   document.body.appendChild(el);
   const $ = (q) => el.querySelector(q);
-  const video = $("video"), head = $(".h"), bar = $(".bar"), win = $(".win"), cropBox = $(".crop"), vw = $(".vw");
-  const spdIn = $(".spd"), spv = $(".spv");
-  video.src = mediaPlaySrc(m);
-  const r = div.getBoundingClientRect();
-  el.style.left = Math.min(Math.max(6, r.left + r.width / 2 - W / 2 - 8), window.innerWidth - W - 24) + "px";
-  el.style.top = Math.max(6, r.top - el.offsetHeight - 10) + "px";
-  const paint = () => {
-    const pr = c.props || {}, sc = pr.scale ?? 1;
-    head.innerHTML = `<b>${c.name || "кліп"}</b> · момент ${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} с із ${m.duration.toFixed(1)} с · зум ${sc.toFixed(2)}× · швидкість ${spd().toFixed(2)}×`;
-    win.style.left = (100 * c.in / m.duration) + "%";
-    win.style.width = Math.max(0.8, 100 * span() / m.duration) + "%";
-    const f = 1 / sc;   // what of the source lands in the video (fit cover, same aspect)
-    const left = 0.5 - f / 2 - (pr.x || 0) / (cw * sc), top = 0.5 - f / 2 - (pr.y || 0) / (ch * sc);
-    Object.assign(cropBox.style, { left: 100 * left + "%", top: 100 * top + "%", width: 100 * f + "%", height: 100 * f + "%" });
-    spdIn.value = Math.log2(spd()).toFixed(2);
-    spv.textContent = spd().toFixed(2) + "×";
+  const view = $(".cw-view"), cv = $(".cw-view canvas"), frameBox = $(".cw-frame"), msg = $(".cw-msg"), strip = $(".cw-strip"),
+    winBox = $(".cw-win"), keysBox = $(".cw-keys"), phBox = $(".cw-ph"), body = $(".cw-body"), title = $(".cw-title");
+  const ctx = cv.getContext("2d");
+  const video = document.createElement("video");     // Moment plays the clip's window on its own
+  video.muted = true; video.playsInline = true; video.preload = "auto"; video.src = mediaPlaySrc(m);
+  // place and size: as last time (kept on screen), else over the clip
+  const vwH = window.innerHeight, vwW = window.innerWidth;
+  const W0 = clamp(+cwPrefs.w || 380, 260, vwW - 16), H0 = clamp(+cwPrefs.h || Math.round(vwH * 0.72), 300, vwH - 16);
+  Object.assign(el.style, { width: W0 + "px", height: H0 + "px" });
+  const X0 = cwPrefs.x != null ? +cwPrefs.x : r0.left + r0.width / 2 - W0 / 2, Y0 = cwPrefs.y != null ? +cwPrefs.y : r0.top - H0 - 10;
+  el.style.left = clamp(X0, 6, vwW - W0 - 6) + "px";
+  el.style.top = clamp(Y0, 6, vwH - H0 - 6) + "px";
+
+  const locked = () => { if (isGroupLocked(C())) { toastLocked(); return true; } return false; };
+  const afterEdit = () => { scheduleSave(); syncInspectorPlayhead(); };
+  const local = () => clamp(state.time - C().start, 0, C().duration);
+  const momentLocal = () => clamp((video.currentTime - C().in) / spd(), 0, C().duration);
+
+  /* ── values: what each row reads and writes ── */
+  const KEYS_360 = ["viewYaw", "viewPitch", "viewRoll", "viewFov"], KEYS_FLAT = ["x", "y", "scale"];
+  const camKeys = () => (is360 ? KEYS_360 : KEYS_FLAT);
+  const pic = () => {   // the picture's size on the project canvas (as drawClipPicture places it, without crop)
+    const p = propsAtPlayhead(C()), sw = m.width || cw, sh = m.height || ch, sc = +p.scale || 1;
+    if (p.fit === "cover") { const f = Math.max(cw / sw, ch / sh) * sc; return { dw: sw * f, dh: sh * f }; }
+    if (p.fit === "stretch") return { dw: cw * sc, dh: ch * sc };
+    if (p.fit === "none") return { dw: sw * sc, dh: sh * sc };
+    const f = Math.min(cw / sw, ch / sh) * sc; return { dw: sw * f, dh: sh * f };
   };
-  const loop = () => {   // play the clip's window round and round
-    if (slipPop?.dragging || video.paused) return;
-    if (video.currentTime < c.in - 0.05 || video.currentTime >= c.in + span()) video.currentTime = c.in;
+  const vNow = () => View360.viewOf(propsAtPlayhead(C()));
+  const ROWS = {
+    viewYaw: { label: "Yaw", min: -180, max: 180, step: 0.5, unit: "°", def: 0, kf: true, get: () => vNow().yaw },
+    viewPitch: { label: "Pitch", min: -90, max: 90, step: 0.5, unit: "°", def: 0, kf: true, get: () => vNow().pitch },
+    viewRoll: { label: "Roll", min: -180, max: 180, step: 0.5, unit: "°", def: 0, kf: true, get: () => vNow().roll },
+    viewFov: { label: "Field of view", min: () => View360.FOV[vNow().projection][0], max: () => View360.FOV[vNow().projection][1],
+      step: 1, unit: "°", def: 90, kf: true, get: () => vNow().fov },
+    x: { label: "Position X", min: -cw, max: cw, step: 1, unit: "px", def: 0, kf: true, get: () => +propsAtPlayhead(C()).x || 0 },
+    y: { label: "Position Y", min: -ch, max: ch, step: 1, unit: "px", def: 0, kf: true, get: () => +propsAtPlayhead(C()).y || 0 },
+    scale: { label: "Scale", min: 0.1, max: 4, step: 0.01, unit: "×", def: 1, kf: true, get: () => +propsAtPlayhead(C()).scale || 1 },
+    speed: { label: "Speed", min: 0.25, max: 4, step: 0.01, unit: "×", def: 1, log: true, get: () => spd() },
+    in: { label: "In", min: 0, max: () => Math.max(0, m.duration - span()), step: 0.01, unit: "s", def: 0, get: () => C().in },
   };
-  video.addEventListener("timeupdate", loop);
-  video.addEventListener("loadedmetadata", () => { video.currentTime = c.in; video.play().catch(() => { }); }, { once: true });
-  // undo: one step per gesture (a drag, a run of wheel steps, a slider move)
-  let pending = null, pendTimer = 0;
-  const begin = () => { if (!pending) pending = JSON.stringify(project.clips); };
-  const commit = (delay = 0) => {
-    clearTimeout(pendTimer);
-    pendTimer = setTimeout(() => {
-      if (!pending) return;
-      runtime.undo.push(pending); pending = null;
-      if (runtime.undo.length > 100) runtime.undo.shift();
-      runtime.redo.length = 0;
-      scheduleSave();
-      renderInspector();
-    }, delay);
-  };
-  const changed = () => { state.dirtyTimeline = true; renderInspector(true); paint(); };
-  const locked = () => { if (isGroupLocked(c)) { toastLocked(); return true; } return false; };
-  const clampOffsets = (sc) => {
-    const mx = Math.max(0, (sc - 1) * cw / 2), my = Math.max(0, (sc - 1) * ch / 2);
-    c.props.x = Math.round(clamp(c.props.x || 0, -mx, mx));
-    c.props.y = Math.round(clamp(c.props.y || 0, -my, my));
-  };
-  const setZoom = (sc) => {
-    c.props = c.props || {};
-    const old = c.props.scale ?? 1;
-    sc = +clamp(sc, 0.5, 4).toFixed(3);
-    c.props.scale = sc;
-    c.props.x = (c.props.x || 0) * (sc / old);
-    c.props.y = (c.props.y || 0) * (sc / old);
-    clampOffsets(sc);
-  };
-  // speed in the same width: the clip keeps its place and length, the source span changes
+  const rngOf = (r, k) => (typeof r[k] === "function" ? r[k]() : r[k]);
   const setSpeed = (s) => {
+    const c = C();
     s = +clamp(s, 0.25, 4).toFixed(3);
-    s = Math.min(s, m.duration / c.duration);                     // the whole span must fit in the source
-    const group = withLinked([c]);
-    for (const x of group) {
+    s = Math.min(s, m.duration / c.duration);           // the whole span must fit in the source
+    for (const x of withLinked([c])) {
       x.props = x.props || {};
       if (Math.abs(s - 1) < 1e-3) delete x.props.speed; else x.props.speed = s;
       x.in = +clamp(x.in, 0, Math.max(0, m.duration - x.duration * s)).toFixed(4);
     }
-    video.currentTime = c.in;
+    state.dirtyTimeline = true;
+    video.currentTime = C().in;
   };
-  const slipTo = (target) => {   // wanted new In, in source seconds
-    const r2 = slipClip(c, (c.in - target) / spd());
-    video.currentTime = c.in;
-    return r2;
+  const slipTo = (target) => { const c = C(); const r = slipClip(c, (c.in - target) / spd()); state.dirtyTimeline = true; video.currentTime = C().in; return r; };
+  const write = (k, v) => {
+    const c = C();
+    if (k in View360.DEFAULTS) { if (!setView360(c, { [k]: v })) toast("Move the playhead over the clip to edit its keyframes"); }
+    else if (k === "speed") setSpeed(v);
+    else if (k === "in") { const r = slipTo(v); if (typeof r === "string") toast(r); }
+    else if (k === "scale") {   // zoom about the frame's centre, as the window always did
+      const p = propsAtPlayhead(c), old = +p.scale || 1, sc = +clamp(v, 0.1, 4).toFixed(3);
+      if (!setAnimProp(c, "scale", sc)) { toast("Move the playhead over the clip to edit its keyframes"); return; }
+      setAnimProp(c, "x", Math.round((+p.x || 0) * sc / old)); setAnimProp(c, "y", Math.round((+p.y || 0) * sc / old));
+    } else if (!setAnimProp(c, k, Math.round(v))) toast("Move the playhead over the clip to edit its keyframes");
   };
-  // drag: slip (plain) or move the frame (Shift)
-  const startDrag = (e, absolute) => {
-    e.preventDefault(); e.stopPropagation();
-    if (locked()) return;
-    const pan = !absolute && (e.shiftKey || insideCrop(e));
-    if (!pan) {
-      const probe = FableCutEdit.hasSourceTime(c) ? slipClip(c, 0) : "no source";
-      if (typeof probe === "string") { toast(probe); return; }
-    }
-    begin();
-    const group = withLinked([c]);
-    const in0 = new Map(group.map((x) => [x.id, x.in]));
-    const x0 = e.clientX, y0 = e.clientY;
-    c.props = c.props || {};
-    const px0 = c.props.x || 0, py0 = c.props.y || 0;
-    slipPop.dragging = true;
-    const wasPlaying = !video.paused;
-    video.pause();
-    const apply = (ev) => {
-      if (pan) {
-        const sc = c.props.scale ?? 1;
-        const vr = vw.getBoundingClientRect();
-        c.props.x = px0 - (ev.clientX - x0) / vr.width * cw * sc;
-        c.props.y = py0 - (ev.clientY - y0) / vr.height * ch * sc;
-        clampOffsets(sc);
-        changed();
-        return;
+
+  /* ── body per mode ── */
+  const fmtV = (r, v) => (r.step >= 1 ? String(Math.round(v)) : (+v).toFixed(r.step >= 0.1 ? 1 : 2));
+  const rowHtml = (k) => {
+    const r = ROWS[k], mn = rngOf(r, "min"), mx = rngOf(r, "max");
+    const sl = r.log ? `<input type="range" data-cw="${k}" min="${Math.log2(mn)}" max="${Math.log2(mx)}" step="0.01">`
+      : `<input type="range" data-cw="${k}" min="${mn}" max="${mx}" step="${r.step}">`;
+    return `<div class="insp-row"><label title="${r.label} (${r.unit})">${r.label}</label>${sl}
+      <input type="number" data-cwn="${k}" min="${mn}" max="${mx}" step="${r.step}" title="${r.label}, ${r.unit}">
+      <button type="button" class="kf-btn" data-cwreset="${k}" title="Reset to ${r.def}${r.unit === "px" ? " px" : r.unit}">↺</button>
+      ${r.kf ? `<button type="button" class="kf-btn" data-cwkf="${k}" title="Set or remove a keyframe at the playhead">◆</button>` : `<span class="cw-kf-gap"></span>`}</div>`;
+  };
+  const btn = (attr, label, ttl) => `<button type="button" class="btn tiny" ${attr} title="${ttl}">${label}</button>`;
+  const renderBody = () => {
+    for (const b of el.querySelectorAll("[data-mode]")) b.classList.toggle("on", b.dataset.mode === mode);
+    let h = "";
+    if (mode === "moment") {
+      h += `<div class="cw-tools">${btn('data-cwact="play"', "⏯ Play", "Play / pause the clip's window (Space)")}${btn('data-cwact="prev"', "◀ Frame", "One frame earlier (←)")}${btn('data-cwact="next"', "Frame ▶", "One frame later (→)")}</div>`
+        + rowHtml("in") + rowHtml("speed")
+        + `<div class="insp-note">Drag across the picture or the strip to pick the moment · Shift-wheel: speed. The clip keeps its place and length on the timeline.</div>`;
+    } else if (mode === "camera") {
+      h += camKeys().map(rowHtml).join("");
+      if (is360) {
+        h += `<div class="insp-row"><label>Projection</label><span class="insp-ctrls">${btn('data-cwproj="flat"', "Flat", "An ordinary camera")}${btn('data-cwproj="planet"', "Little planet", "Stereographic: straight down with a wide angle")}</span></div>`
+          + `<div class="insp-row"><label>Views</label><span class="insp-ctrls" style="flex-wrap:wrap">${Object.entries(View360.PRESETS).map(([pid, pr]) => btn(`data-cwpreset="${pid}"`, pr.label, `Set the camera: ${pr.label.toLowerCase()}`)).join("")}${btn('data-cwpreset="reset"', "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span></div>`;
+      } else {
+        h += `<div class="insp-row"><label>Frame</label><span class="insp-ctrls">${btn('data-cwfit="cover"', "Fill", "Fill the project frame (cover), centred, scale 1")}${btn('data-cwfit="contain"', "Fit", "Show the whole picture (contain), centred, scale 1")}${btn('data-cwfit="reset"', "Reset", "Position 0, scale 1")}</span></div>`;
       }
-      for (const x of group) x.in = in0.get(x.id);
-      let target;
-      if (absolute) {
-        const br = bar.getBoundingClientRect();
-        target = clamp((ev.clientX - br.left) / br.width, 0, 1) * m.duration - span() / 2;
-      } else target = c.in + (ev.clientX - x0) / state.pps * spd();   // drag right = later moment
-      slipTo(target);
-      changed();
-      showTrimReadout(ev, `Slip ${c.in.toFixed(2)} с`);
+      h += `<div class="cw-tools">${btn('data-cwact="kprev"', "◀◆", "Previous keyframe")}${btn('data-cwact="kall"', "◆ Key all", "Key every value above at the playhead")}${btn('data-cwact="knext"', "◆▶", "Next keyframe")}${btn('data-cwact="fprev"', "◀ Frame", "One frame earlier (←)")}${btn('data-cwact="fnext"', "Frame ▶", "One frame later (→)")}</div>`;
+      if (is360) h += `<canvas class="cw-map" width="360" height="180" title="The whole sphere; the yellow outline is the frame. Click to aim the camera there."></canvas>`;
+      h += `<div class="insp-note">${is360 ? "Drag to look around · Shift-drag: roll · wheel: field of view · double-click: reset." : "Drag to move the frame · wheel: scale · double-click: reset."} The strip moves the playhead; a keyed value keys at the playhead.</div>`;
+    }
+    body.innerHTML = h;
+    bindRows();
+    syncRows(true);
+    lastSig = "";
+  };
+  /* ── rows: slider + number + reset + key ── */
+  let armed = false;
+  const bindRows = () => {
+    for (const inp of body.querySelectorAll("[data-cw]")) {
+      const k = inp.dataset.cw, r = ROWS[k];
+      inp.addEventListener("pointerdown", () => { armed = true; });
+      inp.addEventListener("keydown", () => { armed = true; });
+      inp.addEventListener("input", () => {
+        if (locked()) { syncRows(true); return; }
+        if (armed) { pushUndo(); armed = false; }
+        write(k, r.log ? Math.pow(2, +inp.value) : +inp.value);
+        afterEdit(); syncRows(true, inp);
+      });
+    }
+    for (const inp of body.querySelectorAll("[data-cwn]")) {
+      const k = inp.dataset.cwn;
+      inp.addEventListener("change", () => {
+        const v = +inp.value;
+        if (inp.value === "" || !Number.isFinite(v) || locked()) { syncRows(true); return; }
+        pushUndo(); write(k, v); afterEdit(); syncRows(true);
+      });
+    }
+  };
+  const syncRows = (force, skip) => {
+    const c = C();
+    if (!c) return;
+    for (const inp of body.querySelectorAll("[data-cw]")) {
+      if (inp === skip || (!force && document.activeElement === inp)) continue;
+      const r = ROWS[inp.dataset.cw], v = r.get();
+      const s = r.log ? Math.log2(v).toFixed(2) : String(v);
+      if (inp.value !== s) inp.value = s;
+    }
+    for (const inp of body.querySelectorAll("[data-cwn]")) {
+      if (document.activeElement === inp) continue;
+      const r = ROWS[inp.dataset.cwn], s = fmtV(r, r.get());
+      if (inp.value !== s) inp.value = s;
+    }
+    for (const b of body.querySelectorAll("[data-cwkf]")) {
+      const k = b.dataset.cwkf, n = c.keyframes?.[k]?.length || 0;
+      b.classList.toggle("has", n > 0); b.classList.toggle("on", !!kfAtPlayhead(c, k));
+      const t = "◆" + (n || ""); if (b.textContent !== t) b.textContent = t;
+    }
+    if (is360) {
+      const pj = vNow().projection;
+      for (const b of body.querySelectorAll("[data-cwproj]")) b.classList.toggle("on", b.dataset.cwproj === pj);
+      const [lo, hi] = View360.FOV[pj];
+      for (const e of body.querySelectorAll('[data-cw="viewFov"], [data-cwn="viewFov"]')) { if (+e.min !== lo) e.min = lo; if (+e.max !== hi) e.max = hi; }
+    }
+    const mx = Math.max(0, m.duration - span()).toFixed(3);
+    for (const e of body.querySelectorAll('[data-cw="in"], [data-cwn="in"]')) if (e.max !== mx) e.max = mx;
+  };
+  /* ── clicks: modes, buttons, resets, keys ── */
+  const keyTimes = () => {
+    const c = C(), ks = mode === "camera" ? camKeys() : [];
+    return [...new Set(ks.flatMap((k) => (c.keyframes?.[k] || []).map((kf) => +kf.t.toFixed(3))))].sort((a, b) => a - b);
+  };
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled) return;
+    const c = C();
+    if (b.classList.contains("cw-close")) { closeSlipPreview(); return; }
+    if (b.dataset.mode) {
+      mode = b.dataset.mode; cwPrefs.mode = mode; cwSavePrefs();
+      if (mode === "moment") { video.currentTime = c.in; video.play().catch(() => { }); } else video.pause();
+      renderBody(); return;
+    }
+    const act = b.dataset.cwact;
+    if (act === "play") { if (video.paused) video.play().catch(() => { }); else video.pause(); return; }
+    if (act === "fprev" || act === "fnext") { setTime(clamp(state.time + (act === "fnext" ? 1 : -1) / fps, c.start, c.start + c.duration - 1e-3)); return; }
+    if (act === "kprev" || act === "knext") {
+      const ts = keyTimes(), l = local(), eps = 0.5 / fps;
+      const t = act === "kprev" ? [...ts].reverse().find((x) => x < l - eps) : ts.find((x) => x > l + eps);
+      if (t == null) { toast(act === "kprev" ? "No keyframe before the playhead" : "No keyframe after the playhead"); return; }
+      setTime(c.start + Math.min(t, c.duration - 1e-3)); return;
+    }
+    if (locked()) return;
+    if (act === "prev" || act === "next") { video.pause(); pushUndo(); slipTo(c.in + (act === "next" ? 1 : -1) / fps); afterEdit(); syncRows(true); return; }
+    if (act === "kall") { pushUndo(); for (const k of camKeys()) if (!kfAtPlayhead(c, k)) toggleKfAtPlayhead(c, k); afterEdit(); syncRows(true); return; }
+    if (b.dataset.cwkf) { pushUndo(); if (!toggleKfAtPlayhead(c, b.dataset.cwkf)) toast("Move the playhead over the clip to edit its keyframes"); afterEdit(); syncRows(true); return; }
+    if (b.dataset.cwreset) { pushUndo(); write(b.dataset.cwreset, ROWS[b.dataset.cwreset].def); afterEdit(); syncRows(true); return; }
+    if (b.dataset.cwproj || b.dataset.cwpreset) {
+      pushUndo();
+      const set = b.dataset.cwproj ? (b.dataset.cwproj === "planet" ? View360.PRESETS.planet.set : { viewProjection: "flat", viewPitch: 0, viewFov: 90 })
+        : b.dataset.cwpreset === "reset" ? { ...View360.DEFAULTS } : View360.PRESETS[b.dataset.cwpreset].set;
+      if (!setView360(c, set)) toast("Move the playhead over the clip to edit its keyframes");
+      afterEdit(); syncRows(true); return;
+    }
+    if (b.dataset.cwfit) {
+      pushUndo();
+      if (b.dataset.cwfit !== "reset") { c.props.fit = b.dataset.cwfit; inspPropGen++; }
+      for (const [k, v] of [["x", 0], ["y", 0], ["scale", 1]]) setAnimProp(c, k, v);
+      afterEdit(); renderInspector(); syncRows(true);
+    }
+  });
+  /* ── the picture ── */
+  const contentAspect = () => (is360 ? cw / ch : (m.width && m.height ? m.width / m.height : cw / ch));
+  const contentRect = () => {   // where the picture sits in the view (CSS px), letterboxed
+    const vr = view.getBoundingClientRect(), a = contentAspect();
+    let w = vr.width, h = w / a;
+    if (h > vr.height) { h = vr.height; w = h * a; }
+    return { x: (vr.width - w) / 2, y: (vr.height - h) / 2, w, h, vr };
+  };
+  const frameRect = () => {   // the project frame on the source picture (fractions), an ordinary clip
+    const p = propsAtPlayhead(C()), { dw, dh } = pic(), x0 = cw / 2 + (+p.x || 0) - dw / 2, y0 = ch / 2 + (+p.y || 0) - dh / 2;
+    return { u0: -x0 / dw, v0: -y0 / dh, u1: (cw - x0) / dw, v1: (ch - y0) / dh };
+  };
+  let lastSig = "";
+  const draw = () => {
+    if (!slipPop) return;
+    const c = C();
+    if (!c) { closeSlipPreview(); return; }
+    const R = contentRect(), dpr = window.devicePixelRatio || 1;
+    const bw = Math.max(1, Math.round(R.vr.width * dpr)), bh = Math.max(1, Math.round(R.vr.height * dpr));
+    if (cv.width !== bw) cv.width = bw;
+    if (cv.height !== bh) cv.height = bh;
+    const src = mode === "moment" ? video : getClipEl(c);
+    const ready = !!src && src.videoWidth > 0 && src.readyState >= 2;
+    const ph = state.time >= c.start && state.time < c.start + c.duration;
+    // only when something changed: the frame, the values, the size
+    const sig = [mode, src && src.currentTime, inspPropGen, project.revision, bw, bh, state.time, c.in, ready].join("|");
+    if (sig !== lastSig) {
+      lastSig = sig;
+      msg.hidden = ready; if (!ready) msg.textContent = "Loading the picture…";
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, bw, bh);
+      if (ready) {
+        const rx = R.x * dpr, ry = R.y * dpr, rw = R.w * dpr, rh = R.h * dpr;
+        if (is360) {
+          const t = mode === "moment" ? c.start + momentLocal() : state.time;
+          const shot = FableCutSphere.render(src, View360.viewOf(evalProps(c, t)), Math.max(1, Math.round(rw)), Math.max(1, Math.round(rh)), src.seeking ? null : src.currentTime);
+          if (shot) ctx.drawImage(shot, rx, ry, rw, rh);
+          else { ctx.drawImage(src, rx, ry, rw, rh); msg.hidden = false; msg.textContent = "360° view needs WebGL — showing the whole panorama"; }
+        } else ctx.drawImage(src, rx, ry, rw, rh);
+      }
+      if (!is360) {   // the project frame on an ordinary clip's source
+        const f = frameRect();
+        Object.assign(frameBox.style, { left: R.x + f.u0 * R.w + "px", top: R.y + f.v0 * R.h + "px", width: (f.u1 - f.u0) * R.w + "px", height: (f.v1 - f.v0) * R.h + "px" });
+        frameBox.hidden = false;
+      } else frameBox.hidden = true;
+      const p = propsAtPlayhead(c), v = is360 ? View360.viewOf(p) : null;
+      title.textContent = `${c.name || "Clip"} · ${mode === "moment" ? `${c.in.toFixed(2)}–${(c.in + span()).toFixed(2)} s of ${m.duration.toFixed(1)} s · ${spd().toFixed(2)}×`
+        : is360 ? `yaw ${v.yaw.toFixed(0)}° · pitch ${v.pitch.toFixed(0)}° · fov ${v.fov.toFixed(0)}°` : `x ${Math.round(+p.x || 0)} · y ${Math.round(+p.y || 0)} · ${(+p.scale || 1).toFixed(2)}×`}`;
+      winBox.style.left = (100 * c.in / m.duration) + "%";
+      winBox.style.width = Math.max(0.8, 100 * span() / m.duration) + "%";
+      const srcAt = (lt) => (c.in + lt * spd()) / m.duration * 100;
+      keysBox.innerHTML = keyTimes().map((t) => `<i class="cw-key" style="left:${srcAt(t)}%"></i>`).join("");
+      phBox.hidden = mode === "camera" ? !ph : false;
+      phBox.style.left = (mode === "camera" ? srcAt(local()) : video.currentTime / m.duration * 100) + "%";
+      strip.title = mode === "camera" ? "The whole file; the lit part is this clip. Click or drag to move the playhead inside the clip." : "The whole file; the lit part is this clip. Click or drag to put the clip's window there.";
+      if (is360 && mode === "camera") { const mp = body.querySelector(".cw-map"); if (mp) drawSphereMap(mp, c, View360.viewOf(evalProps(c, ph ? state.time : c.start))); }
+    }
+    syncRows(false);
+    if (mode === "moment" && !slipPop.dragging && !video.paused && (video.currentTime < c.in - 0.05 || video.currentTime >= c.in + span())) video.currentTime = c.in;
+    slipPop.raf = requestAnimationFrame(draw);
+  };
+  /* ── gestures on the picture ── */
+  view.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const c = C();
+    if (locked()) return;
+    const x0 = e.clientX, y0 = e.clientY, R = contentRect();
+    let moved = false;
+    if (mode === "camera" && !playheadOverClip(c)) setTime(c.start);
+    const startMoment = c.in, p0 = propsAtPlayhead(c), v0 = is360 ? View360.viewOf(p0) : null, wasPlaying = !video.paused, roll = e.shiftKey;
+    slipPop.dragging = true;
+    if (mode === "moment") video.pause();
+    try { view.setPointerCapture(e.pointerId); } catch { }
+    const onMove = (ev) => {
+      if (!moved) { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 2) return; pushUndo(); moved = true; }
+      const dx = (ev.clientX - x0) / Math.max(1, R.w), dy = (ev.clientY - y0) / Math.max(1, R.h);
+      if (mode === "moment") { const r = slipTo(startMoment + (ev.clientX - x0) / state.pps * spd()); if (typeof r === "string") toast(r); showTrimReadout(ev, `Slip ${C().in.toFixed(2)} s`); }
+      else if (is360) {
+        let ok;
+        if (roll) ok = setView360(C(), { viewRoll: v0.roll + dx * 180 });
+        else {
+          const hf = v0.projection === "planet" ? 120 : v0.fov, vf = 2 * Math.atan(Math.tan(hf * Math.PI / 360) * R.h / Math.max(1, R.w)) * 180 / Math.PI;
+          ok = setView360(C(), { viewYaw: v0.yaw - dx * hf, viewPitch: v0.pitch + dy * Math.min(vf, 170) });
+        }
+        if (!ok) toast("Move the playhead over the clip to edit its keyframes");
+      } else {
+        const { dw, dh } = pic();   // the frame follows the pointer across the picture
+        const R2 = contentRect(), fx = (ev.clientX - x0) / Math.max(1, R2.w), fy = (ev.clientY - y0) / Math.max(1, R2.h);
+        setAnimProp(C(), "x", Math.round((+p0.x || 0) - fx * dw)); setAnimProp(C(), "y", Math.round((+p0.y || 0) - fy * dh));
+      }
     };
-    if (absolute) apply(e);
-    const onMove = (ev) => apply(ev);
     const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      view.removeEventListener("pointermove", onMove); view.removeEventListener("pointerup", onUp); view.removeEventListener("pointercancel", onUp);
       hideTrimReadout();
       if (!slipPop) return;
       slipPop.dragging = false;
-      commit();
-      if (wasPlaying || !pan) video.play().catch(() => { });
+      if (moved) afterEdit();
+      if (mode === "moment" && (wasPlaying || moved)) video.play().catch(() => { });
     };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-  // TSG: grab the yellow frame to move it; outside it a drag slips the moment
-  const insideCrop = (e) => {
-    const b = cropBox.getBoundingClientRect();
-    return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom
-      && (c.props?.scale ?? 1) > 1.001;
-  };
-  vw.addEventListener("pointermove", (e) => {
-    if (!slipPop?.dragging) video.style.cursor = insideCrop(e) || e.shiftKey ? "move" : "ew-resize";
+    view.addEventListener("pointermove", onMove); view.addEventListener("pointerup", onUp); view.addEventListener("pointercancel", onUp);
   });
-  video.addEventListener("pointerdown", (e) => startDrag(e, false));
-  bar.addEventListener("pointerdown", (e) => startDrag(e, true));
-  vw.addEventListener("wheel", (e) => {
+  let wheelAt = 0;
+  view.addEventListener("wheel", (e) => {
     e.preventDefault(); e.stopPropagation();
     if (locked()) return;
-    begin();
-    const dir = -Math.sign(e.deltaY || e.deltaX);
-    if (e.shiftKey) setSpeed(spd() * Math.pow(2, dir * 0.05));
-    else setZoom((c.props?.scale ?? 1) * Math.exp(dir * 0.03));
-    changed();
-    commit(500);
+    const c = C(), now = performance.now();
+    if (mode === "moment" && !e.shiftKey) return;
+    if (now - wheelAt > 600) pushUndo();
+    wheelAt = now;
+    if (mode === "moment") setSpeed(spd() * Math.pow(2, -Math.sign(e.deltaY || e.deltaX) * 0.05));
+    else if (is360) { if (!setView360(c, { viewFov: vNow().fov * Math.exp(e.deltaY * 0.0012) })) toast("Move the playhead over the clip to edit its keyframes"); }
+    else write("scale", (+propsAtPlayhead(c).scale || 1) * Math.exp(-e.deltaY * 0.0012));
+    afterEdit();
   }, { passive: false });
-  spdIn.addEventListener("pointerdown", () => { if (!locked()) begin(); });
-  spdIn.addEventListener("input", () => { if (pending) { setSpeed(Math.pow(2, +spdIn.value)); changed(); } });
-  spdIn.addEventListener("change", () => commit());
-  const nudge = (frames) => { if (locked()) return; begin(); slipTo(c.in + frames / fps); changed(); commit(400); };
-  el.addEventListener("click", (e) => {
-    const k = e.target.closest("button")?.dataset.k;
-    if (!k) return;
-    if (k === "close") { closeSlipPreview(); return; }
-    if (k === "play") { if (video.paused) video.play().catch(() => { }); else video.pause(); return; }
-    if (k === "prev" || k === "next") { video.pause(); nudge(k === "next" ? 1 : -1); return; }
-    if (locked()) return;
-    begin();
-    if (k === "z1") { c.props = c.props || {}; c.props.scale = 1; c.props.x = 0; c.props.y = 0; }
-    if (k === "s1") setSpeed(1);
-    changed();
-    commit();
+  view.addEventListener("dblclick", (e) => {
+    if (mode !== "camera" || locked()) return;
+    e.preventDefault();
+    pushUndo();
+    if (is360) setView360(C(), { ...View360.DEFAULTS });
+    else for (const [k, v] of [["x", 0], ["y", 0], ["scale", 1]]) setAnimProp(C(), k, v);
+    afterEdit(); syncRows(true);
   });
-  const outside = (e) => { if (!el.contains(e.target)) closeSlipPreview(); };
-  const keys = (e) => {
-    if (e.target.closest && e.target.closest("input, textarea, [contenteditable]") && e.target !== spdIn) return;
-    if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); closeSlipPreview(); }
-    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.stopPropagation(); e.preventDefault(); video.pause(); nudge(e.key === "ArrowRight" ? 1 : -1); }
-    else if (e.key === " ") { e.stopPropagation(); e.preventDefault(); if (video.paused) video.play().catch(() => { }); else video.pause(); }
+  // the sphere map: click to aim
+  body.addEventListener("click", (e) => {
+    const mp = e.target.closest(".cw-map");
+    if (!mp || locked()) return;
+    const r = mp.getBoundingClientRect(), set = View360.lookAt(clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1));
+    if ((C().props.viewProjection || "flat") === "planet") delete set.viewPitch;
+    pushUndo(); if (!setView360(C(), set)) toast("Move the playhead over the clip to edit its keyframes"); afterEdit();
+  });
+  // the strip: Moment puts the clip's window there; Camera moves the playhead inside the clip
+  strip.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (mode === "moment" && locked()) return;
+    let undone = false;
+    const at = (ev) => { const r = strip.getBoundingClientRect(); return clamp((ev.clientX - r.left) / Math.max(1, r.width), 0, 1) * m.duration; };
+    const apply = (ev) => {
+      if (mode === "camera") { const lt = (at(ev) - C().in) / spd(); setTime(C().start + clamp(lt, 0, C().duration - 1e-3)); return; }
+      if (!undone) { pushUndo(); undone = true; }
+      const r = slipTo(at(ev) - span() / 2); if (typeof r === "string") toast(r);
+    };
+    slipPop.dragging = true; apply(e);
+    const onMove = (ev) => apply(ev);
+    const onUp = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); if (slipPop) slipPop.dragging = false; if (undone) afterEdit(); };
+    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
+  });
+  /* ── move by the header, resize by the corner ── */
+  const dragFrame = (e, resize) => {
+    if (e.button !== 0 || (!resize && e.target.closest("button"))) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
+    const onMove = (ev) => {
+      if (resize) {
+        el.style.width = clamp(r.width + ev.clientX - x0, 260, window.innerWidth - r.left - 4) + "px";
+        el.style.height = clamp(r.height + ev.clientY - y0, 300, window.innerHeight - r.top - 4) + "px";
+      } else {
+        el.style.left = clamp(r.left + ev.clientX - x0, 80 - r.width, window.innerWidth - 80) + "px";
+        el.style.top = clamp(r.top + ev.clientY - y0, 4, window.innerHeight - 40) + "px";
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp);
+      const b = el.getBoundingClientRect();
+      Object.assign(cwPrefs, { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) }); cwSavePrefs();
+    };
+    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
   };
-  slipPop = { el, video, outside, esc: keys, dragging: false };
-  setTimeout(() => document.addEventListener("pointerdown", outside, true), 0);
+  $(".cw-head").addEventListener("pointerdown", (e) => dragFrame(e, false));
+  $(".cw-resize").addEventListener("pointerdown", (e) => dragFrame(e, true));
+  /* ── keys while the pointer is over the window (Esc anywhere) ── */
+  let hover = false;
+  el.addEventListener("pointerenter", () => { hover = true; });
+  el.addEventListener("pointerleave", () => { hover = false; });
+  const keys = (e) => {
+    if (e.target.closest && e.target.closest("input, textarea, select, [contenteditable]")) return;
+    if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); closeSlipPreview(); return; }
+    if (!hover) return;
+    const c = C();
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.stopPropagation(); e.preventDefault();
+      const dir = e.key === "ArrowRight" ? 1 : -1;
+      if (mode === "moment") { if (locked()) return; video.pause(); pushUndo(); slipTo(c.in + dir / fps); afterEdit(); }
+      else setTime(clamp(state.time + dir / fps, c.start, c.start + c.duration - 1e-3));
+    } else if (e.key === " " && mode === "moment") { e.stopPropagation(); e.preventDefault(); if (video.paused) video.play().catch(() => { }); else video.pause(); }
+  };
   document.addEventListener("keydown", keys, true);
-  paint();
+  video.addEventListener("loadedmetadata", () => { video.currentTime = C().in; if (mode === "moment") video.play().catch(() => { }); }, { once: true });
+  const ro = new ResizeObserver(() => { lastSig = ""; });
+  ro.observe(view);
+  slipPop = { el, video, esc: keys, dragging: false, raf: 0, ro, clip: id, mode: () => mode };
+  renderBody();
+  slipPop.raf = requestAnimationFrame(draw);
 }
 
 /* ── Marquee (rubber-band) selection on empty timeline area ──
@@ -12209,7 +12443,7 @@ function requestMask(clipId, el, force = false) {
   if (!force && bgSeg.pending > 0) return Promise.resolve();
   bgSeg.pending++;
   bgSeg.queue = bgSeg.queue.then(async () => {
-    if ((el.videoWidth || el.naturalWidth || 0) === 0) return;
+    if ((el.videoWidth || el.naturalWidth || (el instanceof HTMLCanvasElement ? el.width : 0) || 0) === 0) return;   // a 360 clip's picture is a canvas
     bgSeg.currentClip = clipId;
     try { await bgSeg.seg.send({ image: el }); } catch { }
   }).finally(() => { bgSeg.pending--; });
@@ -13866,6 +14100,15 @@ function setView360(c, set) {
   }
   return ok;
 }
+const v360Copies = new Map();   // clip id → its own canvas, when a 360 picture must outlive the shared one
+function copy360Shot(id, shot) {
+  let cv = v360Copies.get(id);
+  if (!cv) { cv = document.createElement("canvas"); v360Copies.set(id, cv); }
+  if (cv.width !== shot.width) cv.width = shot.width;
+  if (cv.height !== shot.height) cv.height = shot.height;
+  cv.getContext("2d").drawImage(shot, 0, 0);
+  return cv;
+}
 const view360Keyed = (c) => View360.KEYS.some((k) => c.keyframes?.[k]?.length);
 els.preview.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || e.altKey) return;
@@ -13980,15 +14223,12 @@ els.inspector.addEventListener("change", (e) => {
   localStorage.setItem("fc.view360.look", view360Ui.look ? "1" : "0");
   els.preview.style.cursor = "";
 });
-/** The sphere map: the clip's panorama frame and the outline of what the camera frames now. */
-function drawView360Map() {
-  const cv = els.inspector.querySelector("[data-v360-map]"), c = getClip(state.selId);
-  if (!cv || !is360Clip(c) || document.hidden) return;
-  const x = cv.getContext("2d"), W = cv.width, H = cv.height, el = getClipEl(c);
+/** A sphere map: the clip's panorama frame and the outline of what the camera frames (view). */
+function drawSphereMap(cv, c, v) {
+  const x = cv.getContext("2d"), W = cv.width, H = cv.height, el = getClipEl(c), pw = project.width || 1080, phh = project.height || 1920;
   x.fillStyle = "#111"; x.fillRect(0, 0, W, H);
   if (el && el.videoWidth) { try { x.drawImage(el, 0, 0, W, H); } catch { } }
-  const v = View360.viewOf(evalProps(c, clamp(state.time, c.start, c.start + c.duration - 1e-3)));
-  const pts = View360.frameOutline(v, project.width || 1080, project.height || 1920, 16);
+  const pts = View360.frameOutline(v, pw, phh, 16);
   x.lineWidth = 2; x.strokeStyle = "#ffd166"; x.beginPath();
   let prev = null;
   for (const [u, w] of pts.concat([pts[0]])) {
@@ -13996,8 +14236,14 @@ function drawView360Map() {
     prev = u;
   }
   x.stroke();
-  const [cu, cw] = View360.sampleOf(v, (project.width || 1080) / 2, (project.height || 1920) / 2, project.width || 1080, project.height || 1920);
+  const [cu, cw] = View360.sampleOf(v, pw / 2, phh / 2, pw, phh);
   x.fillStyle = "#ffd166"; x.beginPath(); x.arc(cu * W, cw * H, 4, 0, Math.PI * 2); x.fill();
+}
+/** The Inspector's sphere map follows the playhead. */
+function drawView360Map() {
+  const cv = els.inspector.querySelector("[data-v360-map]"), c = getClip(state.selId);
+  if (!cv || !is360Clip(c) || document.hidden) return;
+  drawSphereMap(cv, c, View360.viewOf(evalProps(c, clamp(state.time, c.start, c.start + c.duration - 1e-3))));
 }
 setInterval(drawView360Map, 150);
 
@@ -14177,7 +14423,12 @@ function drawClipPicture(c, W, H, t, layered) {
       // the cache key names the decoded frame; none while a seek or a load is still under way (the picture is stale then)
       const key = frame ? frame.timestamp : src.seeking || src.readyState < 2 ? null : src.currentTime;
       const shot = self.FableCutSphere && self.FableCutSphere.render(src, View360.viewOf(p), W, H, key);
-      if (shot) { src = shot; sw = shot.width; sh = shot.height; }
+      if (shot) {
+        // the WebGL canvas is shared: the next 360 clip drawn redraws it. What is drawn right here is
+        // consumed at once; what is kept past this draw (the Color page's capture, the person mask) gets a copy.
+        const keeps = p.bgRemove || (runtime.gradeCapture && runtime.gradeCapture.id === c.id);
+        src = keeps ? copy360Shot(c.id, shot) : shot; sw = shot.width; sh = shot.height;
+      }
       else if (!self.FableCutSphere?.supported()) no360 = true;   // no WebGL: the raw panorama, with a note on it
     }
   } else if (c.kind === "comp") {

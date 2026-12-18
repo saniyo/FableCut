@@ -2428,6 +2428,17 @@ transform, and a map of the whole sphere with the frame outlined: click it to ai
 camera there. Each gesture is one undo step. `/api/presence` reports a selected 360
 clip's camera as `view360` (yaw, pitch, roll, fov, projection at the playhead).
 
+**The clip window.** A click on a video clip opens its window over the timeline (it
+moves by its header, resizes by its corner, and remembers both). **Moment** slips the
+clip through its file (drag across the picture or the strip of the whole file, ±frame,
+In and Speed); **Camera** edits the frame at the playhead — for a 360 clip the camera
+(the same gestures, values, views and sphere map as above), for an ordinary clip its
+framing (the whole source with the project frame on it: drag moves it, the wheel
+scales it; X / Y / Scale, **Fill**, **Fit**). Every value has a slider, a number field,
+↺ and ◆; the strip marks the keys and moves the playhead, ◀◆ ◆▶ jump between keys.
+A 360 clip opens in Camera the first time; after that the window opens in the mode
+used last. `/api/presence` reports it as `clipWindow: {clip, mode}`.
+
 **Where the files come from.** The station's `scripts/insta360/ingest360.py` turns a
 folder of Insta360 X3 recordings (`VID_…_00_….insv` + `VID_…_10_….insv`) into
 one panorama per recording (1920×960, horizon levelled, with sound) and its sidecar,
