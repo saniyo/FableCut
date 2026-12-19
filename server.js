@@ -1351,7 +1351,8 @@ const server = http.createServer(async (req, res) => {
       if (opts.name != null && typeof opts.name !== "string") { sendJSON(res, 400, { error: "name is a string" }); return; }
       const name = opts.name?.trim() || null;   // blank = the default name
       if (name && deliveries) { sendJSON(res, 400, { error: "name goes with one file, not with outputs (give each output its own filename)" }); return; }
-      const job = exportJobs.request({ range: opts.range, profile: opts.profile, delivery: deliveries ? null : delivery, deliveries, name, where: opts.where, engine: opts.engine, revision, project: projects.peekActive() });
+      if (opts.local360 != null && typeof opts.local360 !== "boolean") { sendJSON(res, 400, { error: "local360 is true or false" }); return; }
+      const job = exportJobs.request({ range: opts.range, profile: opts.profile, delivery: deliveries ? null : delivery, deliveries, name, where: opts.where, engine: opts.engine, local360: opts.local360 === true, revision, project: projects.peekActive() });
       sendJSON(res, 200, deliveries ? { ...job, delivery: `${deliveries.length} outputs from one render`, notes: outNotes }
         : delivery ? { ...job, delivery: Delivery.describe(delivery), notes } : job);
     } catch (e) {

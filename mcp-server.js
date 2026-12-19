@@ -538,6 +538,7 @@ const TOOLS = [
         outputs: { description: "Several files, rendered once per frame rate (up to 8 outputs per render): true = the project's checked batch outputs (project.outputs, set with setProject {outputs:[…]}), or a list like [{preset:'master'}, {preset:'youtube'}, {preset:'instagram-reels'}, {preset:'custom', width:1080, height:1080, filename:'{project}_square_{res}'}, {preset:'web', filename:'{project}_preview_{res}'}]. Outputs with the same fps share one render; the reply lists every file", anyOf: [{ type: "boolean" }, { type: "array", items: { anyOf: [{ type: "string" }, { type: "object" }] } }] },
         profile: { type: "string", description: "Encoding profile id (raw ffmpeg args, fablecut_encode_profiles) instead of a preset. With neither: project.delivery, else project.encodeProfile, else the server's default profile" },
         where: { type: "string", enum: ["auto", "tab", "headless"], description: "auto (default): an open editor tab, else headless · tab: only an open tab · headless: always a background browser, leaving the user's tab alone" },
+        local360: { type: "boolean", description: "360 clips (Insta360 X3 recordings with lens files) rendered from the camera's lens files in the open editor tab, on the graphics card of the computer it runs on, instead of on the server's processor (the default: the server renders each 360 clip with render.py first). Needs where:'tab' and a tab on a secure page (localhost / https) whose cache folder was chosen once in its Export dialog; the lens files the cut needs are fetched into that cache first (the reply's stage shows it). Pair it with engine:'webcodecs' to encode on the same graphics card. The reply says which encoder and GPU ran and the bitrate asked and written" },
         engine: { type: "string", enum: ["auto", "fast", "webcodecs"], description: "Who encodes. fast: the tab sends frames and the server's ffmpeg encodes (every preset, CRF quality) · webcodecs: the browser's own H.264 encoder — the GPU of the machine the tab is on — and the server only muxes; for plain H.264 MP4 at the project's size and rate, needs a secure context (localhost or https) · auto (default): webcodecs when the tab has a hardware encoder and the output allows it, else fast" },
         wait: { type: "boolean", description: "Block until the file is written (default true)" },
         timeout: { type: "number", description: "Seconds to wait before returning the job's status instead (default 900); the export keeps running" },
@@ -1327,11 +1328,13 @@ function describeExportJob(j) {
         : `✗ ${o.file}: ${o.error}`).join("\n");
     }
     const rep = outs && outs[0] && outs[0].report;
-    return `Export ${j.id} done → ${file}${size}${j.result && j.result.summary ? `\n${j.result.summary}` : ""}${j.result && j.result.engineNote ? `\n${j.result.engineNote}` : ""}` +
+    const rd = j.result && j.result.render;   // TSG: what the tab's own encoder did
+    const rline = rd ? `\nRendered in the tab: ${rd.frames} frames in ${rd.seconds} s (${rd.fps} fps) · ${rd.encoder}${rd.gpu ? " on " + rd.gpu : ""} · ${(rd.videoBitrate / 1e6).toFixed(1)} of ${(rd.targetBitrate / 1e6).toFixed(1)} Mb/s${rd.x3 ? ` · 360 from the lens files: ${rd.x3.frames} frames` : ""}${rd.copy ? ` · ${rd.copy}` : ""}` : "";
+    return `Export ${j.id} done → ${file}${size}${j.result && j.result.summary ? `\n${j.result.summary}` : ""}${j.result && j.result.engineNote ? `\n${j.result.engineNote}` : ""}${rline}` +
       `${rep ? `\n${rep.ok ? "Checks passed" : "CHECK"}: ${rep.line}` : ""}\nServed at ${BASE}${j.src}`;
   }
   if (j.status === "failed" || j.status === "cancelled") return `Export ${j.id} ${j.status}: ${j.error || "no reason given"}`;
-  return `Export ${j.id} ${j.status}${j.status === "running" ? ` — ${pct}%` : ""} (in ${j.via === "headless" ? "a headless browser" : "the open editor tab"}). ` +
+  return `Export ${j.id} ${j.status}${j.status === "running" ? ` — ${j.stage && j.stage !== "rendering" ? j.stage : pct + "%"}` : ""} (in ${j.via === "headless" ? "a headless browser" : "the open editor tab"}). ` +
     `Check again with fablecut_export {job:"${j.id}"}, or stop it with {cancel:"${j.id}"}.`;
 }
 /* fablecut_proxy: the server makes proxies (proxy.js); this asks it, and waits. */
@@ -1633,7 +1636,7 @@ async function exportTool(args) {
     if (args.name != null && typeof args.name !== "string") throw new Error("name is a string: the file's name, without the extension");
     const name = args.name?.trim() || undefined;
     if (name && args.outputs) throw new Error("name goes with one file, not with outputs (give each output its own filename)");
-    const r = await apiJSON("POST", "/api/export/request", { range: args.range, profile: args.profile, preset: args.preset, delivery: args.delivery, outputs: args.outputs, name, where: args.where || "auto", engine: args.engine });
+    const r = await apiJSON("POST", "/api/export/request", { range: args.range, profile: args.profile, preset: args.preset, delivery: args.delivery, outputs: args.outputs, name, where: args.where || "auto", engine: args.engine, local360: args.local360 === true ? true : undefined });
     if (r.status !== 200) throw new Error(r.body?.error || `export request failed (${r.status})`);
     job = r.body;
     // the credits of the timeline this job renders, kept with the job for later polls

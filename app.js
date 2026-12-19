@@ -6887,6 +6887,7 @@ function openSlipPreview(c0, clientX) {
         const ks = Object.entries(res.keys).map(([k, n]) => `${n} ${k}`).join(", ");
         trk.status = `Followed ${res.from.toFixed(2)}–${res.to.toFixed(2)} s · ${ks} keys · match quality min ${res.quality.min} / mean ${res.quality.mean}`
           + (res.lostAt.length ? ` · lost at ${res.lostAt.join(", ")} s (it stops there; pick a spot with more detail or a bigger region)` : "")
+          + (res.uncertain.length ? ` · ⚠ tracking was uncertain around ${res.uncertain.map(([a, b]) => a === b ? `${a}` : `${a}–${b}`).join(", ")} s (match below ${res.weakBelow}) — check those moments` : "")
           + (res.note ? ` · ${res.note}` : "");
         afterEdit(); renderInspector();
       }
@@ -15330,10 +15331,14 @@ async function followSubject(c, { u, v, at, region = 0.3, hold = "here", smooth 
   inspPropGen++; state.dirtyTimeline = true;
   scheduleSave();
   const qs = samples.map((s) => s[3]);
+  // TSG: where the match was weak for a few frames running — the user (or agent) should look there
+  const weakBelow = Follow.WEAK[method === "detail" ? "detail" : "colour"];
+  const uncertain = Follow.uncertain(samples, weakBelow).map(([a, b]) => [+(c.start + a).toFixed(2), +(c.start + b).toFixed(2)]);
   return {
     clip: c.id, follow: true, hold, smooth, method, from: +(c.start + t0).toFixed(3), to: +(c.start + t1).toFixed(3), samples: samples.length,
     keys: Object.fromEntries(Object.entries(keys).map(([k, l]) => [k, l.length])), lostAt, note: roomNote || undefined,
     quality: { min: +Math.min(...qs).toFixed(3), mean: +(qs.reduce((a, b) => a + b, 0) / qs.length).toFixed(3) },
+    uncertain, weakBelow,
   };
 }
 /** fablecut_track {follow}: the same, for an agent. */
@@ -18746,11 +18751,75 @@ async function x3BakeForExport(jobId) {
     return { clips: plans.length, frames: total };
   } catch (e) { return { error: "the 360 clips couldn't be rendered from their lens files on the server: " + (e.message || e) }; }
 }
-/** The cache: the folder picked before (permission is asked within this click), else a new pick; a cancelled pick
- *  falls back to the browser's own storage when it has room. */
+/* Where the lens files are kept: a folder the user chooses (recommended — hundreds of MB per recording, and the browser's
+   own storage sits on the system drive), or the browser's storage when the user chose that (or cancelled the picker). */
+const X3_BROWSER_OK = "fc.x3cache.browser";
+const x3BrowserChosen = () => { try { return localStorage.getItem(X3_BROWSER_OK) === "1"; } catch { return false; } };
+const x3ChooseBrowser = (on) => { try { if (on) localStorage.setItem(X3_BROWSER_OK, "1"); else localStorage.removeItem(X3_BROWSER_OK); } catch { } };
+/** The cache for a render here, within a click: the folder chosen before (access asked again if needed), else the
+ *  folder picker now; the browser's storage only when the user chose it or cancels the picker. */
 async function x3OpenStore(need) {
-  try { return await X3Cache.openStore({ pick: true, need }); }
-  catch (e) { if (e && e.name === "AbortError") return X3Cache.openStore({ preferBrowser: true, need }); throw e; }
+  if (typeof self.showDirectoryPicker !== "function") return X3Cache.openStore({ preferBrowser: true, need });
+  if (await X3Cache.folderState()) return X3Cache.openStore({ need, fallback: false });
+  if (x3BrowserChosen()) return X3Cache.openStore({ preferBrowser: true, need });
+  try { const s = await X3Cache.pickFolder(); x3ChooseBrowser(false); return s; }
+  catch (e) {
+    if (!(e && e.name === "AbortError")) throw e;
+    x3ChooseBrowser(true);   // no folder, on purpose: the browser's storage from now on (a folder can still be chosen in Export)
+    return X3Cache.openStore({ preferBrowser: true, need });
+  }
+}
+/** The cache for an agent's job, with nobody to ask: the chosen folder when access is granted, the browser's storage
+ *  when the user chose it; otherwise why not, and what the user does once. */
+async function x3JobStore(need) {
+  if (typeof self.showDirectoryPicker !== "function") return X3Cache.openStore({ preferBrowser: true, need });
+  const f = await X3Cache.folderState();
+  if (!f) {
+    if (x3BrowserChosen()) return X3Cache.openStore({ preferBrowser: true, need });
+    throw new Error("no cache folder chosen in this tab yet — the user opens Export once and clicks Choose a cache folder (or Use browser storage)");
+  }
+  if (f.permission !== "granted") throw new Error(`the cache folder “${f.name}” needs the user's OK again — they open Export in this tab and click Cache now once (the browser asks), then run the job again`);
+  return X3Cache.openStore({ ask: false, need });
+}
+/** An agent's job with local360: the lens files into this tab's cache, then its 360 clips from them (runtime.x3Local). */
+async function x3LocalForJob(jobId) {
+  let found;
+  try { found = await export360Items(); } catch (e) { return { error: "local360: the 360 clips couldn't be checked — " + (e.message || e) }; }
+  if (!found.items.length) return null;
+  const why = x3Impossible();
+  if (why) return { error: `local360: this tab can't render 360 clips from their lens files — ${why}` };
+  let session = null;
+  const ac = new AbortController();
+  try {
+    session = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    const store = await x3JobStore(session.need.bytes);
+    await session.attach(store);
+    renderCancelled = false;
+    if (session.need.missing) {
+      await session.fetch({ signal: ac.signal, onProgress: (p) => {
+        if (renderCancelled) ac.abort();
+        reportExportJob(jobId, { progress: 0, stage: `360 lens files to this computer (${store.where}): ${Math.round(p.done / Math.max(1, p.total) * 100)}% of ${mbText(p.total)} · ${(p.bytesPerSecond / 1e6).toFixed(1)} MB/s · ${leftText(p.eta)} left` });
+      } });
+    }
+    reportExportJob(jobId, { progress: 0, stage: "rendering" }, true);
+    runtime.x3Local = session;
+    return { session, store };
+  } catch (e) {
+    session?.close();
+    return { error: e && e.name === "AbortError" ? "cancelled" : "local360: " + (e.message || e) };
+  }
+}
+/** A copy of a finished render in the cache folder's renders/ (a folder cache only). */
+async function copyToRenders(out, store) {
+  if (!out || !store || store.kind !== "folder") return null;
+  try {
+    const dir = await store.dir.getDirectoryHandle("renders", { create: true });
+    const w = await (await dir.getFileHandle(out.file, { create: true })).createWritable();
+    const r = await fetch(out.src);
+    if (!r.ok || !r.body) throw new Error(`the server answered ${r.status}`);
+    await r.body.pipeTo(w);
+    return `copy in ${store.where}/renders`;
+  } catch (e) { return `no copy in renders/ (${e.message || e})`; }
 }
 
 /* the compact progress: a pill in the corner and the tab's title (seen from another tab) */
@@ -18859,16 +18928,8 @@ async function finishRenderHere(result, store) {
   if (!result || result.error || !result.outputs) { renderPill(null); return result; }
   const out = result.outputs.find((o) => o.ok && o.src);
   const notes = [];
-  if (out && store && store.kind === "folder") {
-    try {
-      const dir = await store.dir.getDirectoryHandle("renders", { create: true });
-      const w = await (await dir.getFileHandle(out.file, { create: true })).createWritable();
-      const r = await fetch(out.src);
-      if (!r.ok || !r.body) throw new Error(`the server answered ${r.status}`);
-      await r.body.pipeTo(w);
-      notes.push(`copy in ${store.where}/renders`);
-    } catch (e) { notes.push(`no copy in renders/ (${e.message || e})`); }
-  }
+  const copied = await copyToRenders(out, store);
+  if (copied) notes.push(copied);
   const r = result.render;
   let warn = false;
   if (r) {
@@ -18945,9 +19006,23 @@ async function syncExportWhere({ initial = false } = {}) {
   if (why) { x3note.innerHTML = `<span class="warn">360 clips can't render from their lens files here: ${escapeHtml(why)}.</span>`; return; }
   if (!found.items.length) { x3note.textContent = skippedText.trim(); return; }
   x3note.textContent = "Checking what's cached…";
-  let store = null, where = "";
-  try { store = await X3Cache.openStore({ ask: false }); where = store.where; }
-  catch (e) { where = e.code === "permission" ? `folder “${e.folder}” (access is asked when you render)` : `none yet (${e.message})`; }
+  // where the lens files go: a folder the user chose (recommended), or the browser's storage only when they chose that
+  let store = null, where = "", choose = false, freeNote = "";
+  const folder = await X3Cache.folderState();
+  try {
+    const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+    if (est) freeNote = `${mbText(Math.max(0, est.quota - est.usage))} free there`;
+  } catch { }
+  if (folder) {
+    if (folder.permission === "granted") { try { store = await X3Cache.openStore({ ask: false }); } catch { } }
+    where = `folder “${folder.name}”${folder.permission === "granted" ? "" : " (the browser asks for access again when you render)"}`;
+  } else if (typeof self.showDirectoryPicker !== "function" || x3BrowserChosen()) {
+    try { store = await X3Cache.openStore({ preferBrowser: true }); where = `the browser's own storage${freeNote ? ", " + freeNote : ""}`; }
+    catch (e) { where = e.message; }
+  } else { choose = true; where = "no folder chosen yet"; }
+  const fb = $("exportX3Folder"), bb = $("exportX3Browser");
+  if (fb) { fb.textContent = choose ? "Choose a cache folder (recommended)" : "Cache folder…"; fb.classList.toggle("primary", choose); }
+  bb?.classList.toggle("hidden", !choose);
   try {
     const s = await X3Local.open({ store, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
     if (gen !== x3Ui.gen) { s.close(); return; }
@@ -18955,6 +19030,7 @@ async function syncExportWhere({ initial = false } = {}) {
     x3note.textContent = `${k === 1 ? "1 clip" : k + " clips"} from ${recs === 1 ? "1 recording" : recs + " recordings"}: ${mbText(need.bytes)} of lens files for this render, ` +
       `${store ? mbText(need.bytes - need.missing) + " of it on this computer" : "none of it checked yet"}` +
       `${need.missing && store ? " — Render fetches the rest first" : ""}. Cache: ${where}.${skippedText}`;
+    if (choose) x3note.insertAdjacentHTML("beforeend", `<br><span class="warn">Choose a cache folder (recommended): a recording's lens files take hundreds of MB, and the browser's own storage sits on the system drive${freeNote ? " (" + escapeHtml(freeNote) + ")" : ""}. Render asks for one; cancel it to use the browser's storage.</span>`);
     s.close();
   } catch (e) { x3note.innerHTML = `<span class="warn">The lens files couldn't be checked: ${escapeHtml(e.message || String(e))}</span>`; }
 }
@@ -18994,9 +19070,10 @@ $("exportWhereServer")?.addEventListener("change", () => syncExportWhere());
 $("exportX3Fetch")?.addEventListener("click", (e) => x3CacheButton(e.currentTarget, false));
 $("exportX3Whole")?.addEventListener("click", (e) => x3CacheButton(e.currentTarget, true));
 $("exportX3Folder")?.addEventListener("click", async () => {
-  try { await X3Cache.pickFolder(); } catch (e) { if (!(e && e.name === "AbortError")) toast("Cache folder: " + (e.message || e)); }
+  try { await X3Cache.pickFolder(); x3ChooseBrowser(false); } catch (e) { if (!(e && e.name === "AbortError")) toast("Cache folder: " + (e.message || e)); }
   syncExportWhere();
 });
+$("exportX3Browser")?.addEventListener("click", () => { x3ChooseBrowser(true); syncExportWhere(); });
 $("exportX3Clear")?.addEventListener("click", async (e) => {
   const btn = e.currentTarget;
   try {
@@ -20477,12 +20554,19 @@ async function runHeldJob(ticket, fail) {
   if (ticket.range === "in-out" && !hasWorkArea())
     return fail("range in-out needs the project's inPoint and/or outPoint — set them, or export the entire timeline");
   exportRangeForced = ticket.range || (hasWorkArea() ? "in-out" : "entire");
+  let x3Job = null;   // TSG: local360's session and cache
   try {
     if (exportRange().frames < 1) return fail("the export range is empty — IN/OUT is at or past the end of the timeline");
     reportExportJob(ticket.id, { progress: 0 }, true);
-    // TSG: 360 clips with lens files are rendered from them on the server first (render.py), then drawn from that
-    const baked = await x3BakeForExport(ticket.id);
-    if (baked && baked.error) return fail(baked.error);
+    // TSG: 360 clips with lens files: from them in this tab (local360: this computer's GPU), else rendered from them
+    // on the server first (render.py) and drawn from that
+    if (ticket.local360) {
+      x3Job = await x3LocalForJob(ticket.id);
+      if (x3Job && x3Job.error) return fail(x3Job.error);
+    } else {
+      const baked = await x3BakeForExport(ticket.id);
+      if (baked && baked.error) return fail(baked.error);
+    }
     // an explicit profile wins; then the job's delivery spec, the project's, else the raw default
     const want = ticket.profile || ticket.deliveries ? null : ticket.delivery || project.delivery || null;
     if (want || ticket.deliveries) await fetchDeliveryInfo();
@@ -20514,7 +20598,7 @@ async function runHeldJob(ticket, fail) {
       const plan = eng === "fast" ? null : await webCodecsJobPlan(spec, eng);
       if (eng === "webcodecs" && !plan.ok) return fail("engine webcodecs cannot run in this tab: " + plan.why);
       const res = plan && plan.ok
-        ? await webCodecsExport(ticket.name || deliveryFileName(spec).replace(/\.[a-z0-9]{2,4}$/i, ""), { job: ticket.id, ...plan.opts })
+        ? await webCodecsExport(ticket.name || (spec ? deliveryFileName(spec).replace(/\.[a-z0-9]{2,4}$/i, "") : project.name.replace(/[^\w\- ]+/g, "") || "export"), { job: ticket.id, ...plan.opts, store: x3Job && x3Job.store })
         : await fastExport(want ? { job: ticket.id, delivery: spec, name: ticket.name || null, engineNote: plan ? "Encoded by the server's ffmpeg, not in the browser: " + plan.why : null }
           : { job: ticket.id, profile: ticket.profile, name: ticket.name || null });
       // another export took the tab while this job was getting ready: say so rather than leave it running
@@ -20523,6 +20607,7 @@ async function runHeldJob(ticket, fail) {
   } finally {
     exportRangeForced = null;
     runtime.x3Baked = null;
+    if (x3Job && x3Job.session) { runtime.x3Local = null; x3Job.session.close(); }
   }
 }
 /* fablecut_track: follow a region of a clip in this tab, store the track,
@@ -20817,17 +20902,20 @@ function waitEncodeQueue(encoder, max = 2, { signal, getError } = {}) {
    "auto" takes it only with a hardware encoder: a software one is no better than the server's. */
 async function webCodecsJobPlan(spec, engine) {
   const no = (why) => ({ ok: false, why });
-  if (!spec) return no("the job uses a raw encoding profile, not a delivery preset");
+  // a raw encoding profile is ffmpeg's: only an explicit engine:"webcodecs" takes the browser's plain H.264 MP4 instead
+  if (!spec && engine !== "webcodecs") return no("the job uses a raw encoding profile, not a delivery preset");
   const w = Math.max(2, project.width | 0 || 1280), h = Math.max(2, project.height | 0 || 720), fps = projectFps();
-  const v = spec.video || {}, au = spec.audio || {}, fr = deliveryFrame(spec);
-  if (spec.container !== "mp4") return no(`the output is .${spec.container}, and the browser's stream is muxed to MP4`);
-  if (v.codec !== "h264") return no(`the output is ${v.codec}, and the browser encodes H.264`);
-  if (fr.outW !== w || fr.outH !== h) return no(`the output is ${fr.outW}×${fr.outH} and the project ${w}×${h} (the browser encodes the project's own size)`);
-  if (spec.fps && Math.abs(spec.fps - fps) > 0.001) return no(`the output is ${spec.fps} fps and the project ${fps}`);
-  if (spec.color && spec.color !== "bt709") return no(`the output's colour is ${spec.color}`);
-  if (v.pixFmt && v.pixFmt !== "yuv420p") return no(`the output's pixel format is ${v.pixFmt}`);
-  if (au.codec && au.codec !== "none" && au.codec !== "aac") return no(`the output's audio is ${au.codec}`);
-  if (spec.metadata && Object.keys(spec.metadata).length) return no("the output carries metadata tags");
+  const v = (spec && spec.video) || {}, au = (spec && spec.audio) || {}, fr = spec ? deliveryFrame(spec) : { outW: w, outH: h };
+  if (spec) {
+    if (spec.container !== "mp4") return no(`the output is .${spec.container}, and the browser's stream is muxed to MP4`);
+    if (v.codec !== "h264") return no(`the output is ${v.codec}, and the browser encodes H.264`);
+    if (fr.outW !== w || fr.outH !== h) return no(`the output is ${fr.outW}×${fr.outH} and the project ${w}×${h} (the browser encodes the project's own size)`);
+    if (spec.fps && Math.abs(spec.fps - fps) > 0.001) return no(`the output is ${spec.fps} fps and the project ${fps}`);
+    if (spec.color && spec.color !== "bt709") return no(`the output's colour is ${spec.color}`);
+    if (v.pixFmt && v.pixFmt !== "yuv420p") return no(`the output's pixel format is ${v.pixFmt}`);
+    if (au.codec && au.codec !== "none" && au.codec !== "aac") return no(`the output's audio is ${au.codec}`);
+    if (spec.metadata && Object.keys(spec.metadata).length) return no("the output carries metadata tags");
+  }
   if (getExportFrame()) return no("the project has an export frame");
   if (typeof VideoEncoder !== "function") {
     return no(isSecureContext ? "this browser has no WebCodecs video encoder"
@@ -20997,7 +21085,9 @@ async function webCodecsExport(name, opts = {}) {
       targetBitrate: bitrate, videoBitrate: Math.round(videoBytes * 8 / Math.max(0.001, dur)),
       encoder: `H.264 ${opts.hardware ? "hardware encoder" : "software encoder"} (WebCodecs, ${bitrateModeOf()})`,
       gpu: gpuState.webgl ? gpuName(gpuState.webgl) : null };
-    if (job) await reportExportJob(job, { status: "done", src: end.src, result: { summary: opts.summary || "", notes: opts.notes || [], outputs: result.outputs } }, true);
+    if (job && runtime.x3Local) result.render.x3 = { frames: runtime.x3Local.stats.frames };
+    if (job && opts.store) result.render.copy = await copyToRenders(result.outputs[0], opts.store);
+    if (job) await reportExportJob(job, { status: "done", src: end.src, result: { summary: opts.summary || "", notes: opts.notes || [], outputs: result.outputs, render: result.render } }, true);
     else {
       const a = document.createElement("a");
       a.href = end.src;

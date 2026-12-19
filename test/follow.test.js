@@ -129,3 +129,12 @@ test("x / y keys stay on the picture where it covers the canvas, and say how oft
   assert.deepEqual(keys.y.map((k) => k.v), [10]);   // an axis the picture doesn't cover moves freely
   near(hit.x, 2 / 3, 1e-9); assert.equal(hit.y, 0);
 });
+
+test("weak stretches of a follow are reported so they can be checked: a few weak frames running, not a single blip", () => {
+  const q = [0.9, 0.9, 0.4, 0.9, 0.45, 0.42, 0.41, 0.48, 0.9, 0.9, 0.3, 0.35, 0.2];
+  const samples = q.map((v, i) => [i / 10, 0, 0, v]);
+  assert.deepEqual(Follow.uncertain(samples, 0.5), [[0.4, 0.7], [1, 1.2]]);   // the lone 0.4 at 0.2 s is a blip
+  assert.deepEqual(Follow.uncertain(samples, 0.5, 1), [[0.2, 0.2], [0.4, 0.7], [1, 1.2]]);
+  assert.deepEqual(Follow.uncertain(samples, 0.1), []);
+  assert.ok(Follow.WEAK.colour < Follow.WEAK.detail);
+});
