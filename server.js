@@ -47,6 +47,7 @@ const Workflows = require("./workflows");
 const { probeFile } = require("./media-probe");
 const X3Rig = require("./x3-rig");
 const X3Bake = require("./x3-bake");
+const View360 = require("./view360");
 // TSG: folders a 360 render may read Insta360 X3 lens files and rigs from (sidecars name them); default: media/ only
 /* TSG: 360 clips of an export rendered on this server from their lens files (render.py, one bake at a time) */
 let x3Baker = null;
@@ -923,6 +924,18 @@ const server = http.createServer(async (req, res) => {
       if ((data.revision || 0) <= (cur.revision || 0) && url.searchParams.get("force") !== "1") {
         sendJSON(res, 409, { error: "stale revision — project changed since it was read", revision: cur.revision || 0 });
         return;
+      }
+      // TSG: a 360 file's spherical (its sidecar is /media/x3/<name>.x3.json) is checked here too, so a wrong one is
+      // refused when it is written, not only later by /api/x3/*. A value already on disk unchanged still saves.
+      const had = new Map((Array.isArray(cur.media) ? cur.media : []).map((m) => [m && m.id, m && JSON.stringify(m.spherical)]));
+      for (const m of Array.isArray(data.media) ? data.media : []) {
+        if (!m || m.spherical == null) continue;
+        try { View360.normalizeSpherical(m.spherical); }
+        catch (e) {
+          if (had.get(m.id) === JSON.stringify(m.spherical)) continue;
+          sendJSON(res, 400, { error: `media ${m.id}: ${e.message}` });
+          return;
+        }
       }
       const tmp = PROJECT_FILE + ".tmp";
       fs.writeFileSync(tmp, JSON.stringify(data, null, 2));

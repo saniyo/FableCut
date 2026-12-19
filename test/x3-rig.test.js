@@ -148,3 +148,21 @@ test("GET /api/x3/raw serves a lens file's byte ranges by media id; refuses othe
   assert.ok(!fs.existsSync(path.join(dir, "media", "x3", "evil.x3.json")) && !fs.existsSync(path.join(dir, "media", "x3", "rec2.x3.json")));
   assert.ok(fs.existsSync(path.join(dir, "media", "x3", "rec.x3.json")), "the station's sidecar is untouched");
 });
+
+test("PUT /api/project refuses a 360 file whose sidecar isn't /media/x3/<name>.x3.json — when it is written, not only when read", async (t) => {
+  const project = seedProject({ revision: 3, media: [
+    { id: "m_x3", name: "rec.mp4", kind: "video", src: "/media/rec.mp4", spherical: { projection: "equirect", sidecar: "/media/x3/rec.x3.json" } },
+    { id: "m_old", name: "old.mp4", kind: "video", src: "/media/old.mp4", spherical: { projection: "equirect", sidecar: "/media/old.x3.json" } }] });
+  const dir = makeDataDir(t, project);
+  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const put = (doc) => fetch(base + "/api/project", { method: "PUT", body: JSON.stringify(doc) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  let rev = 3;
+  const withSidecar = (id, sidecar) => ({ ...project, revision: ++rev, media: project.media.map((m) => m.id === id ? { ...m, spherical: { projection: "equirect", sidecar } } : m) });
+  for (const bad of ["/media/qa_evil.x3.json", "/media/x3/../qa_evil.x3.json", "/media/x3/%2e%2e/qa_evil.x3.json", "/media/X3/../qa_evil.x3.json"]) {
+    const r = await put(withSidecar("m_x3", bad));
+    assert.equal(r.status, 400, bad); assert.match(r.body.error, /m_x3: spherical\.sidecar is \/media\/x3\//);
+  }
+  // a good one saves; an old value already on disk, unchanged, doesn't stop the editor saving the rest
+  assert.equal((await put(withSidecar("m_x3", "/media/x3/other.x3.json"))).status, 200);
+  assert.equal((await put({ ...project, name: "renamed", revision: ++rev })).status, 200);
+});
