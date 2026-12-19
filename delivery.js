@@ -509,7 +509,8 @@
     const c = COLORS[spec.color] || COLORS.bt709;
     const parts = [];
     if (frame.crop) parts.push(`crop=${frame.crop.w}:${frame.crop.h}:${frame.crop.x}:${frame.crop.y}`);
-    parts.push(`scale=${frame.scaleW}:${frame.scaleH}:flags=lanczos:in_range=full:in_color_matrix=${inMatrix}` +
+    // TSG: accurate_rnd + full_chroma_int — without them swscale's RGB → YUV comes out ~2.5 levels dark (measured)
+    parts.push(`scale=${frame.scaleW}:${frame.scaleH}:flags=lanczos+accurate_rnd+full_chroma_int:in_range=full:in_color_matrix=${inMatrix}` +
       `:out_range=${c.range}:out_color_matrix=${c.scale}`);
     parts.push(`setparams=color_primaries=${c.primaries}:color_trc=${c.trc}:colorspace=${c.matrix}:range=${c.range === "pc" ? "pc" : "tv"}`);
     if (frame.padX || frame.padY || frame.scaleW !== frame.outW || frame.scaleH !== frame.outH)
