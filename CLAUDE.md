@@ -70,6 +70,9 @@ Every Claude Code session then has these tools:
 - `fablecut_scopes` — measure the graded picture at a moment (levels, clipping, colour
   cast), as the editor's scopes see it; also what a grade layer or a clip's masks
   select. See "Color" and "Masks" below.
+- `fablecut_360` — a 360 clip's whole sphere at one moment, with the frame it shows drawn on
+  it and its view in numbers; and aiming it (a point of that picture, or yaw / pitch / roll /
+  fov / projection, as a value or a key). See "360 clips".
 - `fablecut_track` — motion tracking: follow a region of a video clip, store it as
   a track, and make a mask or another clip follow it. See "Tracking" below.
 - `fablecut_proxy` — make, check or delete proxies: light copies of heavy footage
@@ -2523,6 +2526,21 @@ aren't drawn by it.
 
 **Agents:**
 
+- Look first: `fablecut_360 {clip, time?}` answers with a picture of the whole sphere at
+  that moment (default: the editor's playhead over the clip, else its start): the panorama
+  with a grid every 30° — x is yaw −180…+180° (labels along the equator; 0 = where the
+  camera was heading), y is pitch +90 at the top … −90 at the bottom (labels at the left) —
+  the frame this clip shows outlined in yellow (its centre a yellow dot; a cyan dot at the
+  top of its picture shows the roll), and the view and its keys in words. The server draws
+  it (`GET /api/x3/sphere?clip=&time=&width=`), no browser needed.
+- Aim it: `fablecut_360 {clip, time, lookAt:{x, y}}` puts the point at x, y of that picture
+  (fractions 0…1) in the middle of the frame; `set:{yaw, pitch, roll, fov, projection}` sets
+  values. A channel with keys is keyed at `time`; `key:true` keys an unkeyed one there (a
+  camera move is two or more calls at different times); `key:false` is a plain value for
+  the whole clip (refused on a keyed channel). The reply shows the sphere again. The same
+  as a patch op: `{op:"setView360", id, set?:{viewYaw, viewPitch, viewRoll, viewFov,
+  viewProjection}, lookAt?:{x, y}, at?:<timeline s>, key?}` (values kept in range; a
+  little planet's `lookAt` turns only its yaw).
 - Mark a file as 360: `{op:"updateMedia", id, set:{spherical:{projection:"equirect"}}}`
   (`spherical:null` unmarks it). The compact view shows such a file as `360(equirect)`.
 - Aim the camera: `{op:"updateClip", id, set:{props:{viewYaw:48, viewPitch:12, viewFov:78}}}`.

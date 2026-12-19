@@ -48,6 +48,8 @@ const { probeFile } = require("./media-probe");
 const X3Rig = require("./x3-rig");
 const X3Bake = require("./x3-bake");
 const BuildId = require("./build-id");
+const SphereMap = require("./sphere-map");
+const EditOps = require("./edit-ops");
 const View360 = require("./view360");
 // TSG: folders a 360 render may read Insta360 X3 lens files and rigs from (sidecars name them); default: media/ only
 /* TSG: 360 clips of an export rendered on this server from their lens files (render.py, one bake at a time) */
@@ -146,6 +148,19 @@ const inflight = new Map();   // TSG: res -> {url, since, port, range}
    The editor POSTs it as it changes; agents GET /api/presence. Memory only. */
 let presence = null;
 const presenceTabs = new Map();   // tab id → its last report
+/** ffmpeg with an optional stdin buffer → its stdout (TSG: the 360 sphere picture). */
+function ffmpegBuffer(args, input) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "pipe"] });
+    const out = [], err = [];
+    proc.stdout.on("data", (d) => out.push(d)); proc.stderr.on("data", (d) => err.push(d));
+    proc.on("error", reject);
+    proc.on("close", (code) => code === 0 ? resolve(Buffer.concat(out))
+      : reject(new Error("ffmpeg: " + Buffer.concat(err).toString().trim().split("\n").slice(-2).join(" "))));
+    proc.stdin.on("error", () => { });
+    proc.stdin.end(input || undefined);
+  });
+}
 /* TSG: the editor's build (build-id.js): a tab says which it was served with; jobs go only to tabs on this one */
 const currentBuild = BuildId.memo(ROOT);
 const freshTabs = () => [...sseClients].filter((r) => r.fcBuild && r.fcBuild === currentBuild());
@@ -1829,6 +1844,36 @@ const server = http.createServer(async (req, res) => {
       const side = X3Rig.sidecarFile(m.spherical.sidecar, MEDIA_DIR);   // only the station's, in media/x3/
       if (p === "/api/x3/rig") { sendJSON(res, 200, X3Rig.rig(side, X3_ROOTS())); return; }
       serveFile(req, res, X3Rig.rawFile(side, url.searchParams.get("lens"), X3_ROOTS()));
+    } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: String(e.message || e) }); }
+    return;
+  }
+
+  /* API (TSG): the whole sphere of a 360 clip at one moment, for an agent (fablecut_360): the panorama frame with a
+     degree grid and the camera's frame on it, and the view in numbers.
+     GET /api/x3/sphere?clip=<id>&time=<timeline s>&width=<px, 360…2048> → {clip, time, local, mediaTime, view, keys, image (JPEG, base64)} */
+  if (p === "/api/x3/sphere" && req.method === "GET") {
+    try {
+      if (!HAS_FFMPEG) { sendJSON(res, 503, { error: "the sphere picture needs ffmpeg on PATH" }); return; }
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+      const id = url.searchParams.get("clip") || "", c = (doc.clips || []).find((x) => x.id === id);
+      if (!c) { sendJSON(res, 404, { error: `no clip ${JSON.stringify(id)} on the open timeline` }); return; }
+      const m = (doc.media || []).find((x) => x.id === c.mediaId);
+      if (c.kind !== "video" || !View360.isSpherical(m)) { sendJSON(res, 400, { error: `${id} isn't a clip of a 360 file` }); return; }
+      const file = resolveSrc(m.src);
+      if (!file || !fs.existsSync(file)) { sendJSON(res, 404, { error: `the 360 file of ${id} is missing (${m.src})` }); return; }
+      const tq = url.searchParams.get("time");
+      const t = tq == null || tq === "" ? c.start : Math.min(c.start + c.duration - 1e-3, Math.max(c.start, +tq));
+      if (!Number.isFinite(t)) { sendJSON(res, 400, { error: "time is timeline seconds" }); return; }
+      const W = Math.round(Math.min(2048, Math.max(360, +url.searchParams.get("width") || 1440)) / 2) * 2, H = W / 2;
+      const mt = EditOps.mediaTimeAt(c, t), view = View360.viewAt(c, t - c.start);
+      const rgb = await ffmpegBuffer(["-v", "error", "-ss", mt.toFixed(4), "-i", file, "-frames:v", "1", "-vf", `scale=${W}:${H}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+      if (rgb.length < W * H * 3) throw new Error(`no picture at ${mt.toFixed(2)} s of ${m.name || m.src}`);
+      SphereMap.drawOverlay(rgb, W, H, view, doc.width || 1920, doc.height || 1080);
+      const jpg = await ffmpegBuffer(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${W}x${H}`, "-i", "-", "-frames:v", "1", "-q:v", "3", "-f", "mjpeg", "-"], rgb.subarray(0, W * H * 3));
+      const keys = {};
+      for (const k of [...View360.KEYS]) if (Array.isArray(c.keyframes?.[k]) && c.keyframes[k].length) keys[k] = c.keyframes[k].map((x) => +(+x.t).toFixed(3));
+      sendJSON(res, 200, { clip: id, name: c.name || null, time: +t.toFixed(3), local: +(t - c.start).toFixed(3), mediaTime: +mt.toFixed(3), start: c.start, duration: c.duration,
+        view, keys, size: [W, H], image: jpg.toString("base64") });
     } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: String(e.message || e) }); }
     return;
   }
