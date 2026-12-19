@@ -1915,12 +1915,14 @@ const server = http.createServer(async (req, res) => {
   let file = p === "/" ? "/index.html" : p;
   file = path.normalize(path.join(ROOT, file));
   if (!file.startsWith(ROOT + path.sep)) { res.writeHead(403); res.end(); return; }
-  if (file === path.join(ROOT, "index.html") && req.method === "GET") {
-    // TSG: the page carries its build, and its scripts are fetched for that build (never an older cached copy)
+  if (file === path.join(ROOT, "index.html") && (req.method === "GET" || req.method === "HEAD")) {
+    // TSG: the page carries its build, and its scripts are fetched for that build (never an older cached copy);
+    // HEAD answers with the same headers
     fs.readFile(file, "utf8", (err, html) => {
       if (err) { res.writeHead(404); res.end("Not found"); return; }
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(BuildId.stampHtml(html, currentBuild()));
+      const body = Buffer.from(BuildId.stampHtml(html, currentBuild()), "utf8");
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Length": body.length });
+      res.end(req.method === "HEAD" ? undefined : body);
     });
     return;
   }

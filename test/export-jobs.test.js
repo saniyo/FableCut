@@ -210,4 +210,7 @@ test("index.html is served with its build: a meta tag and ?v= on every script an
   assert.ok(html.includes(`<script src="app.js?v=${build}">`));
   assert.ok(html.includes(`style.css?v=${build}"`));
   assert.ok(!/<script src="[\w.-]+\.js">/.test(html), "no script left unversioned");
+  const head = await fetch(base + "/", { method: "HEAD" });
+  assert.equal(head.headers.get("cache-control"), "no-store", "HEAD says what GET does");
+  assert.equal(+head.headers.get("content-length"), Buffer.byteLength(html));
 });
