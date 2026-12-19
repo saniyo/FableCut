@@ -96,4 +96,4 @@ function rig(sidecarFile, roots) {
   };
 }
 
-module.exports = { rawFile, rig, readNpz, readNpy, inside };
+module.exports = { rawFile, rig, readNpz, readNpy, inside, readSidecar };

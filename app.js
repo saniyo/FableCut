@@ -14572,7 +14572,7 @@ function drawClipPicture(c, W, H, t, layered) {
     src = frame || getClipEl(c);
     if (frame) { sw = frame.displayWidth; sh = frame.displayHeight; }
     else if (src) { sw = src.videoWidth; sh = src.videoHeight; }
-    if (src && sw && sh && View360.isSpherical(getMedia(c.mediaId))) {
+    if (src && sw && sh && View360.isSpherical(getMedia(c.mediaId)) && !(frame && runtime.x3Baked && runtime.x3Baked.has(c.id))) {
       // a 360 clip: the panorama frame seen through the clip's camera, at canvas size (sphere.js)
       // the cache key names the decoded frame; none while a seek or a load is still under way (the picture is stale then)
       const key = frame ? frame.timestamp : src.seeking || src.readyState < 2 ? null : src.currentTime;
@@ -18377,10 +18377,11 @@ function webCodecsBitrate(w, h, fps) {
   if (dlv) return Math.min(100_000_000, Math.max(500_000, dlv.bps));
   return autoBitrate(w, h, fps);
 }
-/** TSG: Auto without a preset: ~0.4 bit per pixel and frame (1080×1920 at 30 fps ≈ 25 Mb/s — what the server's
- *  CRF 18 gives detailed footage), 4…40 Mb/s. The browser's encoder has no constant-quality mode to fall back on. */
+/** TSG: Auto without a preset: ~0.65 bit per pixel and frame (1080×1920 at 30 fps ≈ 40 Mb/s), 4…60 Mb/s. The
+ *  browser's encoder has no constant-quality mode, and a graphics card's H.264 needs more bits than x264: at 25 Mb/s
+ *  the busiest 360 frames fell to SSIM 0.92 against render.py, at 40 Mb/s they stay ≥ 0.96 (the server's CRF 18: 0.95). */
 function autoBitrate(w, h, fps) {
-  return Math.min(40_000_000, Math.max(4_000_000, Math.round(w * h * fps * 0.4)));
+  return Math.min(60_000_000, Math.max(4_000_000, Math.round(w * h * fps * 0.65)));
 }
 /* The Export dialog's "Save as" name. The field shows the name the export would get;
    once typed in, that name is used for this export (cleared = the default, shown greyed). */
@@ -18686,6 +18687,58 @@ async function prepareX3Frame(t) {
   for (const c of project.clips) if (s.covers(c.id) && clipRenders(c) && activeAt(c, t)) list.push({ id: c.id, clip: c, view: View360.viewOf(evalProps(c, t)) });
   await s.prepareAt(t, list);
 }
+/** An export job's 360 clips rendered from their lens files on the server (x3-bake / render.py), one bake per clip:
+ *  one view per recording frame, at the first moment the export shows it. Arms runtime.x3Baked; {error} if one fails. */
+async function x3BakeForExport(jobId) {
+  runtime.x3Baked = null;
+  if (!X3Local) return null;
+  let found;
+  try { found = await export360Items(); } catch (e) { return { error: "the 360 clips couldn't be checked: " + (e.message || e) }; }
+  if (!found.items.length) return null;
+  renderCancelled = false;
+  const { start, frames } = exportRange(), fps = projectFps(), plans = [];
+  for (const it of found.items) {
+    const rig = await x3RigOf(it.media.id), sf = X3Local.parseFps(rig.fps), n = +rig.frames || Infinity;
+    const views = new Array(it.last - it.first + 1).fill(null);
+    for (let f = 0; f < frames; f++) {
+      const t = start + f / fps;
+      if (!activeAt(it.clip, t)) continue;
+      const j = X3Local.sourceFrame(it.clip, t, sf, n) - it.first;
+      if (!views[j]) views[j] = View360.viewAt(it.clip, t - it.clip.start);
+    }
+    for (let j = 0; j < views.length; j++) if (!views[j]) views[j] = View360.viewAt(it.clip, (it.first + j) / sf - (+it.clip.in || 0) );
+    plans.push({ it, sf, n, body: { media: it.media.id, first: it.first, count: views.length, projection: views[0].projection,
+      views: views.map((v) => [v.yaw, v.pitch, v.roll, v.fov]), size: `${project.width}x${project.height}` } });
+  }
+  const total = plans.reduce((a, p) => a + p.body.count, 0);
+  const stage = `360 clips from their lens files (${plans.length} clip${plans.length === 1 ? "" : "s"}, ${total} frames)`;
+  const ask = async (p) => {
+    const r = await fetch("/api/x3/bake", { method: "POST", body: JSON.stringify(p.body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || `the server answered ${r.status}`);
+    return j;
+  };
+  try {
+    let st = await Promise.all(plans.map(ask));
+    for (;;) {
+      const done = st.reduce((a, b, i) => a + (b.status === "done" ? 1 : b.progress || 0) * plans[i].body.count, 0);
+      reportExportJob(jobId, { progress: 0.0, stage: `${stage}: ${Math.round(done / total * 100)}%` });
+      const bad = st.findIndex((b) => b.status === "failed");
+      if (bad >= 0) return { error: `the server couldn't render “${plans[bad].it.clip.name || plans[bad].it.clip.id}” from its lens files: ${st[bad].error}` };
+      if (st.every((b) => b.status === "done")) break;
+      await new Promise((res) => setTimeout(res, 1000));
+      if (renderCancelled) return { error: "cancelled" };   // the job was cancelled (its report said so)
+      st = await Promise.all(st.map(async (b, i) => {
+        if (b.status === "done") return b;
+        const r = await fetch("/api/x3/bake?id=" + b.id).catch(() => null);
+        return r && r.ok ? r.json() : ask(plans[i]);   // a server that restarted forgot it: ask again (a finished one is kept)
+      }));
+    }
+    runtime.x3Baked = new Map(plans.map((p, i) => [p.it.clip.id, { src: st[i].src, first: p.body.first, fps: p.sf, frames: p.n }]));
+    reportExportJob(jobId, { progress: 0, stage: "rendering" }, true);
+    return { clips: plans.length, frames: total };
+  } catch (e) { return { error: "the 360 clips couldn't be rendered from their lens files on the server: " + (e.message || e) }; }
+}
 /** The cache: the folder picked before (permission is asked within this click), else a new pick; a cancelled pick
  *  falls back to the browser's own storage when it has room. */
 async function x3OpenStore(need) {
@@ -18849,6 +18902,7 @@ async function serverExport(name) {
     }
     if (j.status === "failed" || j.status === "cancelled") { renderPill(`Server render ${j.status}: ${j.error || ""}`, { warn: true, hold: 30000 }); return; }
     renderPill(j.status === "pending" ? "Server: starting a browser there…"
+      : j.stage && j.stage !== "rendering" ? `Server: ${j.stage}`
       : `Server: rendering… ${(p * 100).toFixed(0)}%${p > 0.02 ? ` · ${leftText(secs / p - secs)} left` : ""}`);
   }
 }
@@ -18864,7 +18918,8 @@ async function syncExportWhere({ initial = false } = {}) {
   const n = found.items.length + found.skipped.length;
   if (!here) {
     note.textContent = "A browser on the server renders it and the server's ffmpeg encodes it: this tab can close meanwhile. " +
-      (n ? `${n === 1 ? "The 360 clip renders" : n + " 360 clips render"} at proxy quality there (the 1920×960 panorama) — the server doesn't render them from the lens files yet.` : "");
+      (found.items.length ? `${found.items.length === 1 ? "The 360 clip is" : found.items.length + " 360 clips are"} first rendered there from the camera's lens files (render.py, on the server's processor).` : "") +
+      (found.skipped.length ? ` ${found.skipped.length === 1 ? "One 360 clip renders" : found.skipped.length + " 360 clips render"} from its panorama (${found.skipped.map((x) => x.why).join("; ")}).` : "");
     box.classList.add("hidden");
     return;
   }
@@ -19737,8 +19792,9 @@ async function exportDecodeFrame(c, t) {
   const d = runtime.exportDecode;
   if (!d || c.kind !== "video" || evalProps(c, t).bgRemove) return false;
   let src = d.sources.get(c.id);
+  const bk = runtime.x3Baked && runtime.x3Baked.get(c.id);   // TSG: a 360 clip rendered from its lens files on the server
   if (src === undefined) {
-    const m = getMedia(c.mediaId);
+    const m = bk ? { src: bk.src } : getMedia(c.mediaId);
     if (!m || !m.src) { d.sources.set(c.id, null); return false; }
     if (!d.opening.has(c.id)) d.opening.set(c.id, ExportFrameSource.open(m.src));
     src = await d.opening.get(c.id);
@@ -19749,7 +19805,8 @@ async function exportDecodeFrame(c, t) {
   }
   if (!src) return false;
   try {
-    const frame = await src.frameAt(mediaTimeAt(c, t));
+    // a bake's frame j is the recording's frame first + j (x3-bake): the middle of frame j's time picks it
+    const frame = await src.frameAt(bk ? (X3Local.sourceFrame(c, t, bk.fps, bk.frames) - bk.first + 0.5) / bk.fps : mediaTimeAt(c, t));
     if (runtime.exportDecode !== d) return false;   // ended meanwhile; its end closed this source
     runtime.exportFrames.set(c.id, frame);
     return true;
@@ -20416,6 +20473,9 @@ async function runHeldJob(ticket, fail) {
   try {
     if (exportRange().frames < 1) return fail("the export range is empty — IN/OUT is at or past the end of the timeline");
     reportExportJob(ticket.id, { progress: 0 }, true);
+    // TSG: 360 clips with lens files are rendered from them on the server first (render.py), then drawn from that
+    const baked = await x3BakeForExport(ticket.id);
+    if (baked && baked.error) return fail(baked.error);
     // an explicit profile wins; then the job's delivery spec, the project's, else the raw default
     const want = ticket.profile || ticket.deliveries ? null : ticket.delivery || project.delivery || null;
     if (want || ticket.deliveries) await fetchDeliveryInfo();
@@ -20455,6 +20515,7 @@ async function runHeldJob(ticket, fail) {
     }
   } finally {
     exportRangeForced = null;
+    runtime.x3Baked = null;
   }
 }
 /* fablecut_track: follow a region of a clip in this tab, store the track,
@@ -20831,7 +20892,9 @@ async function webCodecsExport(name, opts = {}) {
       if (!r.ok) throw new Error("audio upload failed");
     }
     up = createExportUploader(sessId, {
-      batchItems: 12, batchBytes: 128 * 1024, signal,
+      // TSG: ~1 MB a request — at 25–40 Mb/s a 128 kB batch is one frame per request, and the requests (one at a
+      // time) became the limit over a slower link: 40 Mb/s rendered at 19 fps through an SSH tunnel
+      batchItems: 30, batchBytes: 1024 * 1024, signal,
       getError: () => uploadError, setError, onSent: watch.moved,
     });
 

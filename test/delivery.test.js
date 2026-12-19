@@ -100,7 +100,7 @@ test("ffmpegArgs: the input side, the filter chain, rate control and the contain
   const args = D.ffmpegArgs(yt, { fps: 29.97, input: "jpeg", canvasW: 1920, canvasH: 1080, frame, wavPath: "a.wav", outPath: "o.mp4", duration: 2 });
   assert.equal(argAfter(args, "-framerate"), "30000/1001", "NTSC rates are exact fractions");
   assert.equal(argAfter(args, "-c:v"), "mjpeg", "first -c:v is the JPEG input decoder");
-  assert.match(argAfter(args, "-vf"), /scale=1920:1080:flags=lanczos:in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt709/);
+  assert.match(argAfter(args, "-vf"), /scale=1920:1080:flags=lanczos\+accurate_rnd\+full_chroma_int:in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt709/);
   assert.ok(args.includes("libx264") && argAfter(args, "-crf") === "18");
   assert.equal(argAfter(args, "-g"), "15", "keyframe every 0.5 s at 29.97");
   assert.equal(argAfter(args, "-af"), "apad=whole_dur=2.000000,atrim=0:2.000000", "audio cut to the frames' length");

@@ -46,7 +46,21 @@ const Templates = require("./templates");
 const Workflows = require("./workflows");
 const { probeFile } = require("./media-probe");
 const X3Rig = require("./x3-rig");
+const X3Bake = require("./x3-bake");
 // TSG: folders a 360 render may read Insta360 X3 lens files and rigs from (sidecars name them); default: media/ only
+/* TSG: 360 clips of an export rendered on this server from their lens files (render.py, one bake at a time) */
+let x3Baker = null;
+function getX3Baker() {
+  if (x3Baker) return x3Baker;
+  const home = os.homedir(), venv = path.join(home, "tesla-video-station", ".venv", "bin", "python");
+  x3Baker = X3Bake.createBaker({
+    dir: path.join(ANALYSIS_DIR, "x3bake"),
+    render: process.env.FABLECUT_X3_RENDER || path.join(home, "tesla-video-station", "scripts", "insta360", "render.py"),
+    python: process.env.FABLECUT_X3_PYTHON || (fs.existsSync(venv) ? venv : "python3"),
+    jobs: Math.max(1, Math.min(8, +process.env.FABLECUT_X3_JOBS || 8)),
+  });
+  return x3Baker;
+}
 const X3_ROOTS = () => (process.env.FABLECUT_X3_ROOTS || "").split(path.delimiter).filter(Boolean).concat([MEDIA_DIR]);
 const MediaLib = require("./media-lib");
 const { createProxies } = require("./proxy");
@@ -1790,6 +1804,37 @@ const server = http.createServer(async (req, res) => {
       if (p === "/api/x3/rig") { sendJSON(res, 200, X3Rig.rig(side, X3_ROOTS())); return; }
       serveFile(req, res, X3Rig.rawFile(side, url.searchParams.get("lens"), X3_ROOTS()));
     } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: String(e.message || e) }); }
+    return;
+  }
+
+  /* API (TSG): a 360 clip's frames for an export rendered here, from its lens files (render.py).
+     POST /api/x3/bake {media, first, count, projection, views:[[yaw, pitch, roll, fov], …], size:"WxH"} → {id, status, progress, src}
+     GET /api/x3/bake?id= polls it; GET /x3bake/<id>.mp4 is the finished file (recording frame first + j is frame j). */
+  if (p === "/api/x3/bake") {
+    try {
+      if (req.method === "GET") {
+        const v = getX3Baker().get(url.searchParams.get("id") || "");
+        if (!v) { sendJSON(res, 404, { error: "no such bake" }); return; }
+        sendJSON(res, 200, v);
+        return;
+      }
+      if (req.method !== "POST") { sendJSON(res, 405, { error: "GET or POST" }); return; }
+      const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+      const id = String(body.media || ""), m = (doc.media || []).find((x) => x.id === id);
+      if (!m || !m.spherical || !m.spherical.sidecar) { sendJSON(res, 404, { error: `no 360 media ${JSON.stringify(id)} with a sidecar in the open project` }); return; }
+      const side = resolveSrc(m.spherical.sidecar);
+      if (!side) { sendJSON(res, 404, { error: "the recording's sidecar is missing" }); return; }
+      const sc = X3Rig.readSidecar(side), roots = X3_ROOTS();
+      const files = { a: X3Rig.rawFile(side, "a", roots), b: X3Rig.rawFile(side, "b", roots), calib: X3Rig.inside(sc.calib, roots), orient: X3Rig.inside(sc.orient, roots) };
+      sendJSON(res, 200, getX3Baker().request(files, X3Bake.checkBake(body, +sc.frames || Infinity)));
+    } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: String(e.message || e) }); }
+    return;
+  }
+  if (p.startsWith("/x3bake/") && (req.method === "GET" || req.method === "HEAD")) {
+    const file = getX3Baker().file(path.basename(p));
+    if (!file) { res.writeHead(404); res.end(); return; }
+    serveFile(req, res, file);
     return;
   }
 

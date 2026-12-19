@@ -195,7 +195,8 @@ function inputColorVf(color, inMatrix) {
   // properties win over the -color_* flags added below, so without this the
   // file is tagged primaries/transfer "unknown". setparams (not scale's
   // out_primaries / out_transfer, which need FFmpeg 7.1+) works on older builds.
-  return `scale=in_range=full:in_color_matrix=${matrix}:out_range=${c.range}:out_color_matrix=${c.matrix},` +
+  // TSG: accurate_rnd + full_chroma_int — without them swscale's RGB → YUV comes out ~2.5 levels dark (measured)
+  return `scale=flags=accurate_rnd+full_chroma_int:in_range=full:in_color_matrix=${matrix}:out_range=${c.range}:out_color_matrix=${c.matrix},` +
     `setparams=color_primaries=${c.primaries}:color_trc=${c.trc}`;
 }
 function jpegColorTags(color) {

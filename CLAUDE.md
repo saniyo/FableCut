@@ -2476,7 +2476,7 @@ cache** manage it. The files are kept in a folder the user picks (File System Ac
 `x3-cache.js`, 4 MB pieces with an index, resumable), or in the browser's own storage
 when it has three times the room. The chosen engine then renders: WebCodecs encodes
 H.264 on the graphics card at the Bitrate shown (Auto = the delivery preset's rate, else
-about 0.4 bit per pixel and frame — 25 Mb/s for 1080×1920 at 30 fps); the result says
+about 0.65 bit per pixel and frame — 40 Mb/s for 1080×1920 at 30 fps); the result says
 which encoder ran, the GPU, the bitrate asked and written, and the speed, and when the
 cache is a folder a copy of the file goes to its `renders/`. It needs a secure page
 (http://localhost or https) for WebCodecs, WebGL2 and somewhere to keep files; when one
@@ -2484,8 +2484,13 @@ is missing the dialog says which and offers **Render on server instead**. A clip
 another speed than 1, or inside a composition, renders from its panorama.
 
 **Render on: Server** hands the export to a browser on the server (as `fablecut_export`
-with `where:"headless"`), encoded by its ffmpeg; the tab may close meanwhile. 360 clips
-render there from their panorama for now.
+with `where:"headless"`), encoded by its ffmpeg; the tab may close meanwhile. Before it
+renders, the server renders each 360 clip with lens files from them (`render.py`, one
+clip at a time, on its processor: `POST /api/x3/bake`, kept in `analysis/x3bake/` under
+a key of what was asked, so a second export of the same cut reuses them), and the clip is
+drawn from that — the same frames and views as on this computer. Every export job does
+this (`fablecut_export` too); its progress shows the stage. A clip without lens files, at
+another speed, or inside a composition renders from its panorama.
 
 **Station bake.** `x3-bake.js` renders 360 clips straight from the camera's raw lens files named by the
 sidecar, through the station's `render.py`, with the clip's camera evaluated on every

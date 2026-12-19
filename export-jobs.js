@@ -51,7 +51,7 @@ function createExportJobs(opts) {
   const isEnded = (j) => j.status === "done" || j.status === "failed" || j.status === "cancelled";
   const view = (j) => ({
     id: j.id, kind: j.kind, status: j.status, via: j.via, range: j.range, profile: j.profile || null, preset: j.delivery ? j.delivery.preset || "custom" : null,
-    time: j.time ?? null, progress: j.progress, src: j.src || null, result: j.result || null, error: j.error || null,
+    time: j.time ?? null, progress: j.progress, stage: j.stage || null, src: j.src || null, result: j.result || null, error: j.error || null,
     created: j.created, updated: j.updated,
   });
 
@@ -155,13 +155,14 @@ function createExportJobs(opts) {
       return true;
     },
     /** Progress / result from the running tab. Returns {cancel} so a cancel reaches it. */
-    report(id, { progress, status, src, result, error } = {}) {
+    report(id, { progress, status, src, result, error, stage } = {}) {
       const j = jobs.get(id);
       if (!j) return null;
       if (j.status === "cancelled") return { cancel: true };
       if (j.status !== "running") return { cancel: false };
       j.updated = Date.now();
       if (Number.isFinite(progress)) j.progress = Math.max(0, Math.min(1, progress));
+      if (typeof stage === "string") j.stage = stage.slice(0, 120) || null;   // TSG: what the progress is of (e.g. 360 clips from their lens files)
       if (status === "done") end(j, "done", { progress: 1, src: String(src || ""), result: result && typeof result === "object" ? result : null });
       else if (status === "failed") end(j, "failed", { error: String(error || "export failed") });
       return { cancel: false };
