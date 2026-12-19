@@ -326,6 +326,25 @@
       </select>
       <p class="dim export-profile-note" id="exportRangeNote"></p>
     </div>
+    <div class="export-profile-row" id="exportWhereRow">
+      <span class="export-profile-label">Render on</span>
+      <div class="export-where" role="radiogroup" aria-label="Render on">
+        <label><input type="radio" name="exportWhere" id="exportWhereHere" value="here" checked> <b>This computer</b> <span class="dim">(GPU)</span></label>
+        <label><input type="radio" name="exportWhere" id="exportWhereServer" value="server"> <b>Server</b> <span class="dim">(CPU)</span></label>
+      </div>
+      <p class="dim export-profile-note" id="exportWhereNote"></p>
+      <div class="export-x3 hidden" id="exportX3">
+        <p class="dim export-profile-note" id="exportX3Note"></p>
+        <div class="export-x3-actions">
+          <button type="button" class="btn tiny" id="exportX3Fetch" title="Fetch the lens files this render needs now, without rendering">Cache now</button>
+          <button type="button" class="btn tiny" id="exportX3Whole" title="Fetch the whole of each 360 recording in use, to render any part of it later without the server">Cache whole recording</button>
+          <button type="button" class="btn tiny" id="exportX3Folder" title="Where the lens files are kept on this computer">Cache folder…</button>
+          <button type="button" class="btn tiny" id="exportX3Clear" title="Delete the cached lens files (the originals stay on the server)">Clear cache</button>
+          <button type="button" class="btn tiny primary hidden" id="exportX3ToServer">Render on server instead</button>
+        </div>
+        <div class="progress hidden" id="exportX3Bar"><div class="progress-fill" id="exportX3Fill"></div></div>
+      </div>
+    </div>
     <label class="engine-opt">
       <input type="radio" name="engine" id="engineFast">
       <span><b>Fast (ffmpeg)</b><br><span class="dim" id="engineFastNote">Frame-accurate ffmpeg encode. Keeps rendering if you switch tabs.</span></span>
@@ -434,7 +453,7 @@
     <div class="export-wc-opts hidden" id="exportWcOpts">
       <label class="export-wc-field" for="exportWcBitrate">Bitrate
         <select id="exportWcBitrate" class="export-wc-sel">
-          <option value="auto">Auto (from resolution)</option>
+          <option value="auto">Auto</option>
           <option value="2">2 Mbps</option>
           <option value="4">4 Mbps</option>
           <option value="6">6 Mbps</option>
@@ -484,6 +503,7 @@
 </div>
 
 <!-- ══════════ EXPORT OVERLAY ══════════ -->
+<div class="render-pill hidden" id="renderPill" role="status" aria-live="polite" title="Export progress — click to show"></div>
 <div class="overlay hidden" id="exportOverlay">
   <div class="dialog">
     <h2 id="exportTitle">Exporting…</h2>
@@ -753,6 +773,9 @@
 <script src="command-search.js"></script>
 <script src="delivery.js"></script>
 <script src="mp4-demux.js"></script>
+<script src="x3-cache.js"></script>
+<script src="x3-lens.js"></script>
+<script src="x3-local.js"></script>
 <script src="focus.js"></script>
 <script src="select-menu.js"></script>
 <script src="app.js"></script>

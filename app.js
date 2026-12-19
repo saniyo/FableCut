@@ -96,6 +96,7 @@ const ANIMATABLE = ["x", "y", "scale", "rotation", "opacity", "volume", "pan", "
   "viewYaw", "viewPitch", "viewRoll", "viewFov"];
 /* 360 clips: the view module (view360.js). viewYaw keys turn the short way round. */
 const View360 = self.FableCutView360;
+const X3Local = self.FableCutX3Local || null, X3Cache = self.FableCutX3Cache || null;   // TSG: final 360 frames from the lens files
 // the monitor's 360 camera tool (see "360 CAMERA"): on unless the user switched it off in this browser
 const view360Ui = { look: (() => { try { return localStorage.getItem("fc.view360.look") !== "0"; } catch { return true; } })(), drag: null, wheelAt: 0 };
 const TRANSITIONS = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down",
@@ -14563,6 +14564,9 @@ function drawClipPicture(c, W, H, t, layered) {
   } else if (c.kind === "svg") {
     src = getSvgImage(c, t);
     if (src) { sw = src.naturalWidth || src.width; sh = src.naturalHeight || src.height; }
+  } else if (c.kind === "video" && runtime.x3Local && runtime.x3Local.shot(c.id)) {
+    // TSG: a 360 clip in an export rendered on this computer: its frame from the camera's own lens files (x3-local)
+    src = runtime.x3Local.shot(c.id); sw = src.width; sh = src.height;
   } else if (c.kind === "video") {
     const frame = runtime.exportFrames && runtime.exportFrames.get(c.id);
     src = frame || getClipEl(c);
@@ -18330,6 +18334,13 @@ function fillExportWcOpts() {
     const mbps = getSetting("webCodecsBitrateMbps");
     const want = mbps == null ? "auto" : String(Math.round(Number(mbps)));
     br.value = [...br.options].some((o) => o.value === want) ? want : "auto";
+    // TSG: what Auto comes to here
+    const auto = br.querySelector('option[value="auto"]'), dlv = deliveryBitrate();
+    if (auto) {
+      const w = project.width | 0 || 1280, h = project.height | 0 || 720, fps = projectFps();
+      const bps = dlv ? Math.min(100e6, Math.max(5e5, dlv.bps)) : autoBitrate(w, h, fps);
+      auto.textContent = `Auto — ${(bps / 1e6).toFixed(1)} Mbps (${dlv ? "the " + dlv.preset + " preset" : "from resolution"})`;
+    }
   }
   if (mode) {
     const m = getSetting("webCodecsBitrateMode");
@@ -18346,14 +18357,30 @@ function persistExportWcOpts() {
     setSetting("webCodecsBitrateMode", mode.value === "constant" ? "constant" : "variable");
   }
 }
+/** TSG: the delivery preset's bitrate (its VBR / CBR rate, or a CRF preset's cap), when the project has one. */
+function deliveryBitrate() {
+  try {
+    const d = project.delivery || getSetting("delivery");
+    if (!d) return null;
+    const v = normalizeDelivery(d).spec.video || {};
+    const kb = v.rate === "crf" ? v.maxrate : (v.bitrate || v.maxrate);
+    return kb > 0 ? { bps: Math.round(kb * 1000), preset: (typeof d === "string" ? d : d.preset) || "custom" } : null;
+  } catch { return null; }
+}
 /** Bitrate for VideoEncoder.configure — no CRF in WebCodecs; only bitrate (+ CBR/VBR). */
 function webCodecsBitrate(w, h, fps) {
   const mbps = getSetting("webCodecsBitrateMbps");
   if (mbps != null && Number.isFinite(+mbps) && +mbps > 0) {
     return Math.round(Math.min(100, Math.max(0.5, +mbps)) * 1_000_000);
   }
-  // ~0.1 bit/pixel/frame, clamped — same heuristic as before
-  return Math.min(20_000_000, Math.max(2_000_000, Math.round(w * h * fps * 0.1)));
+  const dlv = deliveryBitrate();   // TSG: Auto = the delivery preset's rate when there is one
+  if (dlv) return Math.min(100_000_000, Math.max(500_000, dlv.bps));
+  return autoBitrate(w, h, fps);
+}
+/** TSG: Auto without a preset: ~0.4 bit per pixel and frame (1080×1920 at 30 fps ≈ 25 Mb/s — what the server's
+ *  CRF 18 gives detailed footage), 4…40 Mb/s. The browser's encoder has no constant-quality mode to fall back on. */
+function autoBitrate(w, h, fps) {
+  return Math.min(40_000_000, Math.max(4_000_000, Math.round(w * h * fps * 0.4)));
 }
 /* The Export dialog's "Save as" name. The field shows the name the export would get;
    once typed in, that name is used for this export (cleared = the default, shown greyed). */
@@ -18460,6 +18487,7 @@ async function openExportSetup() {
   if (label) label.textContent = wcOk ? "WebCodecs (HW encode)" : "Realtime (in-browser)";
   fillExportWcOpts();
   syncExportWcOpts();
+  syncExportWhere({ initial: fresh });   // TSG: Render on, and the 360 lens files
   const warn = $("exportTrackWarn");
   const disabled = TRACKS.filter((t) =>
     !isTrackEnabled(t.id) && project.clips.some((c) => c.track === t.id)
@@ -18577,17 +18605,355 @@ function startChosenExport() {
   setSetting("exportEngine", chosenExportEngine());
   setSetting("exportChoice", els.exportProfileSel?.value || null);
   closeExportSetup();
-  if (useFast) {
-    const c = selectedExportChoice();
-    setSetting("exportKind", c.kind);
-    if (c.kind === "delivery") {
-      setSetting("delivery", dlvSpec);
-      fastExport({ delivery: dlvSpec, name });
-    } else fastExport({ profile: c.id, name });
+  // TSG: Render on — the server (a browser there, its ffmpeg), or this computer (360 clips from their lens files)
+  if ($("exportWhereServer")?.checked) {
+    if (useFast) { const c = selectedExportChoice(); setSetting("exportKind", c.kind); if (c.kind === "delivery") setSetting("delivery", dlvSpec); }
+    serverExport(name);
+    return;
   }
-  else if (useSecond && state.connected && state.ffmpeg && state.webCodecs && !getExportFrame()) webCodecsExport(name);
-  else startExport(name);
+  const engine = chosenExportEngine();
+  renderHere(() => {
+    if (useFast) {
+      const c = selectedExportChoice();
+      setSetting("exportKind", c.kind);
+      if (c.kind === "delivery") {
+        setSetting("delivery", dlvSpec);
+        return fastExport({ delivery: dlvSpec, name });
+      }
+      return fastExport({ profile: c.id, name });
+    }
+    if (useSecond && state.connected && state.ffmpeg && state.webCodecs && !getExportFrame()) return webCodecsExport(name);
+    return startExport(name);
+  }, { engine });
 }
+
+/* ═══ TSG: Render on — this computer or the server ═══
+   This computer: the tab renders, as it always has; 360 clips come from the camera's own lens files
+   (x3-local: cached on this computer by x3-cache, decoded with WebCodecs, rendered by the GPU through
+   x3-lens — render.py's picture), not from their 1920×960 proxy. The lens files are fetched first, with
+   their own progress, then the chosen engine renders. Server: an export job for a browser on the server
+   (headless), encoded by its ffmpeg — 360 clips at proxy quality until the server renders them too. */
+const x3Ui = { gen: 0, prep: null, cacheJob: null, clearAt: 0 };
+const x3Rigs = new Map();
+async function x3RigOf(id) {
+  if (!x3Rigs.has(id)) x3Rigs.set(id, fetch(`/api/x3/rig?media=${encodeURIComponent(id)}`).then(async (r) => {
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || `the server answered ${r.status}`);
+    return j;
+  }));
+  try { return await x3Rigs.get(id); } catch (e) { x3Rigs.delete(id); throw e; }
+}
+const mbText = (b) => b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : Math.round(b / 1e6) + " MB";
+const leftText = (s) => !Number.isFinite(s) ? "…" : s < 60 ? Math.ceil(s) + " s" : `${Math.floor(s / 60)}:${String(Math.ceil(s % 60)).padStart(2, "0")}`;
+const bitrateModeOf = () => getSetting("webCodecsBitrateMode") === "constant" ? "CBR" : "VBR";
+/** Why 360 clips can't render from their lens files in this tab, or "". */
+function x3Impossible() {
+  if (!X3Local || !X3Cache) return "this page was loaded without the 360 renderer — reload it";
+  if (typeof VideoDecoder !== "function") return isSecureContext ? "this browser has no WebCodecs video decoder"
+    : `this page (${location.origin}) isn't a secure context, so the browser hides its video decoder — open the editor at http://localhost:${location.port || 80} (an SSH tunnel), over https, or allow this address in chrome://flags/#unsafely-treat-insecure-origin-as-secure`;
+  if (typeof WebGL2RenderingContext === "undefined") return "this browser has no WebGL2";
+  if (typeof self.showDirectoryPicker !== "function" && !(navigator.storage && navigator.storage.getDirectory)) return "this browser can't keep files (no File System Access, no private file system)";
+  return "";
+}
+/** The 360 clips this export shows (main timeline), with the recording frames each needs; and those that can't. */
+async function export360Items() {
+  const { start, frames } = exportRange(), fps = projectFps(), items = [], skipped = [];
+  for (const c of project.clips) {
+    if (c.kind !== "video" || !clipRenders(c)) continue;
+    const m = getMedia(c.mediaId);
+    if (!m || !View360.isSpherical(m)) continue;
+    if (c.start >= start + frames / fps || c.start + c.duration <= start) continue;
+    const why = X3Local ? X3Local.unsupported(c) : "the 360 renderer isn't loaded";
+    if (why) { skipped.push({ clip: c, why }); continue; }
+    let rig;
+    try { rig = await x3RigOf(m.id); } catch (e) { skipped.push({ clip: c, why: `no lens files (${e.message})` }); continue; }
+    const sf = X3Local.parseFps(rig.fps), n = +rig.frames || Infinity;
+    let first = Infinity, last = -1;
+    for (let f = 0; f < frames; f++) {
+      const t = start + f / fps;
+      if (!activeAt(c, t)) continue;
+      const k = X3Local.sourceFrame(c, t, sf, n);
+      if (k < first) first = k;
+      if (k > last) last = k;
+    }
+    if (last >= 0) items.push({ clip: c, media: m, first, last });
+  }
+  return { items, skipped };
+}
+/** The frames of the 360 clips on screen at t, from their lens files (export only). */
+async function prepareX3Frame(t) {
+  const s = runtime.x3Local, list = [];
+  for (const c of project.clips) if (s.covers(c.id) && clipRenders(c) && activeAt(c, t)) list.push({ id: c.id, clip: c, view: View360.viewOf(evalProps(c, t)) });
+  await s.prepareAt(t, list);
+}
+/** The cache: the folder picked before (permission is asked within this click), else a new pick; a cancelled pick
+ *  falls back to the browser's own storage when it has room. */
+async function x3OpenStore(need) {
+  try { return await X3Cache.openStore({ pick: true, need }); }
+  catch (e) { if (e && e.name === "AbortError") return X3Cache.openStore({ preferBrowser: true, need }); throw e; }
+}
+
+/* the compact progress: a pill in the corner and the tab's title (seen from another tab) */
+let pillTitle = null, pillTimer = 0;
+function renderPill(text, { warn = false, hold = 0 } = {}) {
+  const el = $("renderPill");
+  clearTimeout(pillTimer);
+  if (!el) return;
+  if (!text) {
+    el.classList.add("hidden");
+    if (pillTitle != null) { document.title = pillTitle; pillTitle = null; }
+    return;
+  }
+  el.textContent = text; el.title = text; el.classList.remove("hidden"); el.classList.toggle("warn", !!warn);
+  if (pillTitle == null) pillTitle = document.title;
+  document.title = text.split(" · ").slice(0, 2).join(" · ") + " — " + pillTitle;
+  if (hold) pillTimer = setTimeout(() => renderPill(null), hold);
+}
+$("renderPill")?.addEventListener("click", () => { if (state.exporting || x3Ui.prep) showExportOverlay(); else renderPill(null); });
+/** Progress of a render loop: the bar, the dialog's title and the pill — frames, frame rate, time left. */
+function exportFrameProgress(verb, done, total, t0) {
+  const pct = done / Math.max(1, total) * 100, secs = (performance.now() - t0) / 1000, fps = done / Math.max(0.001, secs);
+  els.exportProgress.style.width = pct.toFixed(1) + "%";
+  const line = `${verb}… ${pct.toFixed(0)}% · ${done}/${total} frames · ${fps.toFixed(1)} fps · ${leftText((total - done) / Math.max(0.001, fps))} left`;
+  els.exportTitle.textContent = line;
+  renderPill(line + (document.hidden ? " · in the background: the browser may slow it" : ""), { warn: document.hidden });
+}
+/* keep the screen (and the machine) awake while rendering; ask before closing the tab */
+const renderWake = { on: false, lock: null };
+async function renderWakeOn() {
+  renderWake.on = true;
+  try { if (navigator.wakeLock && !document.hidden) renderWake.lock = await navigator.wakeLock.request("screen"); } catch { }
+}
+function renderWakeOff() { renderWake.on = false; try { renderWake.lock?.release(); } catch { } renderWake.lock = null; }
+document.addEventListener("visibilitychange", () => {
+  if (renderWake.on && !document.hidden && (!renderWake.lock || renderWake.lock.released)) renderWakeOn();
+  if ((state.exporting || x3Ui.prep) && els.exportNote)
+    els.exportNote.textContent = document.hidden ? "This tab is in the background: the browser may slow the render down. Bring it to the front for full speed."
+      : "Rendering on this computer. Keep this tab open; it may be in the background, but in front is fastest.";
+});
+window.addEventListener("beforeunload", (e) => {
+  if (!state.exporting && !x3Ui.prep && !x3Ui.cacheJob) return;
+  e.preventDefault(); e.returnValue = "An export is running — closing the tab stops it.";
+});
+
+/** Render in this tab with the chosen engine; first the 360 clips' lens files onto this computer. */
+async function renderHere(run, { engine } = {}) {
+  let found = { items: [], skipped: [] };
+  try { if (X3Local) found = await export360Items(); } catch (e) { console.warn("[FableCut] 360 check:", e); }
+  if (!found.items.length) return finishRenderHere(await run(), null);
+  const why = x3Impossible() || (engine === "recorder" ? "the in-browser recorder plays the timeline in real time; 360 clips render from their lens files only with Fast or WebCodecs export" : "");
+  if (why) { alert(`360 clips can't render on this computer: ${why}.\n\nChoose Render on: Server in the Export dialog (360 clips then render at proxy quality for now).`); return; }
+  if (exportBusy()) return;
+  exportStarting = true;
+  const ac = new AbortController();
+  x3Ui.prep = ac;
+  let session = null, ok = false;
+  renderWakeOn();
+  showExportOverlay();
+  els.exportProgress.style.width = "0%";
+  els.exportTitle.textContent = "Getting the 360 lens files ready…";
+  els.exportNote.textContent = "360 clips render from the camera's own lens files: what this render needs is fetched onto this computer first.";
+  try {
+    session = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    const store = await x3OpenStore(session.need.bytes);
+    await session.attach(store);
+    if (session.need.missing) {
+      els.exportNote.textContent = `Caching ${mbText(session.need.missing)} of lens files in ${store.where} (kept for the next render).`;
+      await session.fetch({
+        signal: ac.signal,
+        onProgress: (p) => {
+          const pct = p.done / Math.max(1, p.total) * 100;
+          els.exportProgress.style.width = pct.toFixed(1) + "%";
+          const line = `Caching lens files… ${pct.toFixed(0)}% · ${mbText(p.done)} / ${mbText(p.total)} · ${(p.bytesPerSecond / 1e6).toFixed(1)} MB/s · ${leftText(p.eta)} left`;
+          els.exportTitle.textContent = line;
+          renderPill(line);
+        },
+      });
+    }
+    ok = true;
+  } catch (e) {
+    const msg = e && e.name === "AbortError" ? "cancelled" : String((e && e.message) || e);
+    session?.close();
+    exportStarting = false; x3Ui.prep = null; renderWakeOff(); renderPill(null);
+    els.exportOverlay.classList.add("hidden");
+    if (msg !== "cancelled") alert(`The 360 lens files couldn't be readied: ${msg}\n\nYou can choose Render on: Server in the Export dialog instead.`);
+    return;
+  }
+  exportStarting = false; x3Ui.prep = null;
+  if (!ok) return;
+  runtime.x3Local = session;
+  let result = null;
+  try { result = await run(); }
+  finally {
+    runtime.x3Local = null;
+    const st = session.stats;
+    session.close();
+    renderWakeOff();
+    if (result && result.render) result.render.x3 = { frames: st.frames, ms: Math.round(st.waitMs) };
+  }
+  return finishRenderHere(result, session.store);
+}
+/** After a render here: a copy in the cache folder's renders/, and what it did (encoder, GPU, bitrate, speed). */
+async function finishRenderHere(result, store) {
+  renderWakeOff();
+  if (!result || result.error || !result.outputs) { renderPill(null); return result; }
+  const out = result.outputs.find((o) => o.ok && o.src);
+  const notes = [];
+  if (out && store && store.kind === "folder") {
+    try {
+      const dir = await store.dir.getDirectoryHandle("renders", { create: true });
+      const w = await (await dir.getFileHandle(out.file, { create: true })).createWritable();
+      const r = await fetch(out.src);
+      if (!r.ok || !r.body) throw new Error(`the server answered ${r.status}`);
+      await r.body.pipeTo(w);
+      notes.push(`copy in ${store.where}/renders`);
+    } catch (e) { notes.push(`no copy in renders/ (${e.message || e})`); }
+  }
+  const r = result.render;
+  let warn = false;
+  if (r) {
+    const asked = r.targetBitrate / 1e6, got = r.videoBitrate / 1e6;
+    notes.unshift(`${r.frames} frames in ${r.seconds} s (${r.fps} fps)`, `${r.encoder}`, `${got.toFixed(1)} of ${asked.toFixed(1)} Mb/s`, ...(r.gpu ? [r.gpu] : []));
+    if (got < 0.8 * asked) { warn = true; notes.push(`the encoder wrote under 80% of the bitrate asked — try CBR or a higher bitrate`); }
+    console.info("[FableCut] render on this computer:", JSON.stringify(r));
+  }
+  runtime.lastRender = { ...(r || {}), file: out ? out.file : null, notes };
+  renderPill(`Done: ${out ? out.file : "export"} · ${notes.join(" · ")}`, { warn, hold: 30000 });
+  return result;
+}
+/** Render on the server: an export job for a browser there (headless), encoded by its ffmpeg. */
+async function serverExport(name) {
+  try { await flushSave(); } catch { }
+  const c = selectedExportChoice();
+  const body = { where: "headless", range: exportRangeMode(), name: name || undefined };
+  if (c.kind === "delivery") body.delivery = dlvSpec; else if (c.id) body.profile = c.id;
+  let job;
+  try {
+    const r = await fetch("/api/export/request", { method: "POST", body: JSON.stringify(body) });
+    job = await r.json();
+    if (!r.ok || job.error) throw new Error(job.error || `the server answered ${r.status}`);
+  } catch (e) { alert("The server couldn't take the export: " + (e.message || e)); return; }
+  renderPill("Server: starting a browser there…");
+  const t0 = performance.now();
+  for (;;) {
+    await new Promise((res) => setTimeout(res, 1500));
+    let j;
+    try { j = await (await fetch("/api/export/job?id=" + encodeURIComponent(job.id))).json(); } catch { continue; }
+    if (!j || j.error) { renderPill("Server render: lost track of the job" + (j && j.error ? " — " + j.error : ""), { warn: true, hold: 20000 }); return; }
+    const secs = (performance.now() - t0) / 1000, p = +j.progress || 0;
+    if (j.status === "done") {
+      const file = j.src ? decodeURIComponent(j.src.split("/").pop()) : "the file";
+      renderPill(`Server render done: ${file} (in exports/) · ${leftText(secs)}`, { hold: 30000 });
+      if (j.src) { const a = document.createElement("a"); a.href = j.src; a.download = file; a.click(); }
+      return;
+    }
+    if (j.status === "failed" || j.status === "cancelled") { renderPill(`Server render ${j.status}: ${j.error || ""}`, { warn: true, hold: 30000 }); return; }
+    renderPill(j.status === "pending" ? "Server: starting a browser there…"
+      : `Server: rendering… ${(p * 100).toFixed(0)}%${p > 0.02 ? ` · ${leftText(secs / p - secs)} left` : ""}`);
+  }
+}
+
+/* the dialog's Render on row and the lens-file cache */
+async function syncExportWhere({ initial = false } = {}) {
+  const here = !$("exportWhereServer")?.checked, gen = ++x3Ui.gen;
+  const note = $("exportWhereNote"), box = $("exportX3"), x3note = $("exportX3Note");
+  if (!note || !box) return;
+  let found = { items: [], skipped: [] };
+  try { if (X3Local) found = await export360Items(); } catch (e) { found.error = e.message; }
+  if (gen !== x3Ui.gen) return;
+  const n = found.items.length + found.skipped.length;
+  if (!here) {
+    note.textContent = "A browser on the server renders it and the server's ffmpeg encodes it: this tab can close meanwhile. " +
+      (n ? `${n === 1 ? "The 360 clip renders" : n + " 360 clips render"} at proxy quality there (the 1920×960 panorama) — the server doesn't render them from the lens files yet.` : "");
+    box.classList.add("hidden");
+    return;
+  }
+  note.textContent = n ? "Renders in this tab with this computer's graphics card; 360 clips from the camera's own lens files." : "Renders in this tab with this computer's graphics card.";
+  box.classList.toggle("hidden", !n);
+  if (!n) return;
+  // the GPU engine for 360 work, when the dialog opens with it available
+  if (initial && found.items.length && !els.engineRealtime.disabled && state.webCodecs && state.connected && state.ffmpeg && !getExportFrame()) {
+    els.engineRealtime.checked = true; els.engineFast.checked = false;
+    syncExportProfileVisibility(); syncExportWcOpts();
+  }
+  const why = x3Impossible();
+  $("exportX3ToServer")?.classList.toggle("hidden", !why);
+  for (const id of ["exportX3Fetch", "exportX3Whole", "exportX3Folder", "exportX3Clear"]) { const b = $(id); if (b) b.disabled = !!why; }
+  const skippedText = found.skipped.length ? ` ${found.skipped.map((x) => `“${x.clip.name || x.clip.id}”: ${x.why}`).join("; ")} — renders from its panorama.` : "";
+  if (why) { x3note.innerHTML = `<span class="warn">360 clips can't render from their lens files here: ${escapeHtml(why)}.</span>`; return; }
+  if (!found.items.length) { x3note.textContent = skippedText.trim(); return; }
+  x3note.textContent = "Checking what's cached…";
+  let store = null, where = "";
+  try { store = await X3Cache.openStore({ ask: false }); where = store.where; }
+  catch (e) { where = e.code === "permission" ? `folder “${e.folder}” (access is asked when you render)` : `none yet (${e.message})`; }
+  try {
+    const s = await X3Local.open({ store, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    if (gen !== x3Ui.gen) { s.close(); return; }
+    const need = s.need, recs = need.recordings.length, k = found.items.length;
+    x3note.textContent = `${k === 1 ? "1 clip" : k + " clips"} from ${recs === 1 ? "1 recording" : recs + " recordings"}: ${mbText(need.bytes)} of lens files for this render, ` +
+      `${store ? mbText(need.bytes - need.missing) + " of it on this computer" : "none of it checked yet"}` +
+      `${need.missing && store ? " — Render fetches the rest first" : ""}. Cache: ${where}.${skippedText}`;
+    s.close();
+  } catch (e) { x3note.innerHTML = `<span class="warn">The lens files couldn't be checked: ${escapeHtml(e.message || String(e))}</span>`; }
+}
+/** Cache now / Cache whole recording: fetch into the cache without rendering (the button turns into Stop). */
+async function x3CacheButton(btn, whole) {
+  if (x3Ui.cacheJob) { x3Ui.cacheJob.abort(); return; }
+  const label = btn.textContent, bar = $("exportX3Bar"), fill = $("exportX3Fill"), x3note = $("exportX3Note");
+  const ac = new AbortController();
+  x3Ui.cacheJob = ac;
+  btn.textContent = "Stop";
+  renderWakeOn();
+  try {
+    const found = await export360Items();
+    if (!found.items.length) throw new Error("no 360 clips with lens files in the export range");
+    const s = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    await s.attach(await x3OpenStore(s.need.bytes));
+    bar.classList.remove("hidden"); fill.style.width = "0%";
+    const onProgress = (p) => {
+      const pct = p.done / Math.max(1, p.total) * 100;
+      fill.style.width = pct.toFixed(1) + "%";
+      const line = `Caching… ${pct.toFixed(0)}% · ${mbText(p.done)} / ${mbText(p.total)} · ${(p.bytesPerSecond / 1e6).toFixed(1)} MB/s · ${leftText(p.eta)} left`;
+      x3note.textContent = line; renderPill(line);
+    };
+    await (whole ? s.cacheWhole({ onProgress, signal: ac.signal }) : s.fetch({ onProgress, signal: ac.signal }));
+    s.close();
+    renderPill("Lens files cached", { hold: 4000 });
+  } catch (e) {
+    renderPill(null);
+    if (!(e && e.name === "AbortError")) x3note.innerHTML = `<span class="warn">Caching stopped: ${escapeHtml(e.message || String(e))}</span>`;
+  } finally {
+    x3Ui.cacheJob = null; btn.textContent = label; bar.classList.add("hidden"); renderWakeOff();
+  }
+  if (x3note && !/stopped/.test(x3note.textContent)) syncExportWhere();
+}
+$("exportWhereHere")?.addEventListener("change", () => syncExportWhere());
+$("exportWhereServer")?.addEventListener("change", () => syncExportWhere());
+$("exportX3Fetch")?.addEventListener("click", (e) => x3CacheButton(e.currentTarget, false));
+$("exportX3Whole")?.addEventListener("click", (e) => x3CacheButton(e.currentTarget, true));
+$("exportX3Folder")?.addEventListener("click", async () => {
+  try { await X3Cache.pickFolder(); } catch (e) { if (!(e && e.name === "AbortError")) toast("Cache folder: " + (e.message || e)); }
+  syncExportWhere();
+});
+$("exportX3Clear")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  try {
+    const store = await X3Cache.openStore({ pick: false });
+    const use = await store.usage();
+    if (Date.now() - x3Ui.clearAt > 5000) {   // a second click within 5 s deletes
+      x3Ui.clearAt = Date.now();
+      btn.textContent = `Click again to delete ${mbText(use.bytes)}`;
+      setTimeout(() => { btn.textContent = "Clear cache"; }, 5000);
+      return;
+    }
+    x3Ui.clearAt = 0;
+    const n = await store.clear();
+    btn.textContent = "Clear cache";
+    toast(`Deleted the cached lens files of ${n} file${n === 1 ? "" : "s"} (${mbText(use.bytes)}) in ${store.where}`);
+  } catch (err) { toast("Clear cache: " + (err.message || err)); }
+  syncExportWhere();
+});
+$("exportX3ToServer")?.addEventListener("click", () => { const r = $("exportWhereServer"); if (r) { r.checked = true; syncExportWhere(); } });
 
 /* Keep Range's IN–OUT option in sync with marker presence without clobbering
    a deliberate "entire" choice. Invalid "in-out" (no work area) snaps to entire
@@ -19414,6 +19780,7 @@ async function seekVideosTo(t, { queueBusy } = {}) {
     const jobs = [];
     for (const c of mediaClips()) {
       if (c.kind !== "video" || !clipRenders(c)) continue;
+      if (runtime.x3Local && runtime.x3Local.covers(c.id)) continue;   // TSG: rendered from its lens files
       if (!activeAt(c, t)) {   // export runs forward: past its end, free the clip's decoder
         const s = dec.sources.get(c.id);
         if (s && t > c.start + c.duration) { s.close(); dec.sources.delete(c.id); dec.opening.delete(c.id); }
@@ -19429,6 +19796,7 @@ async function seekVideosTo(t, { queueBusy } = {}) {
     if (c.kind !== "video") continue;
     if (!clipRenders(c)) continue;
     if (decoded.has(c.id)) continue;
+    if (runtime.x3Local && runtime.x3Local.covers(c.id)) continue;   // TSG: rendered from its lens files
     // TSG: a player for what is on screen now or about to be; a clip already past frees its connection
     const el = clipElAt(c, t, { ahead: EXPORT_PREFETCH_S, behind: 0, idle: 0 }); if (!el) continue;
     if (!activeAt(c, t)) {
@@ -19601,6 +19969,7 @@ async function renderAudioMix(t0, t1) {
 /* Frame-exact asset prep for the fast exporter: rasterize the SVG frame for
    this exact time, and refresh AI person masks synchronously. */
 async function prepareFrameAssets(t) {
+  if (runtime.x3Local) await prepareX3Frame(t);   // TSG: 360 clips from the lens files
   for (const c of mediaClips()) {
     if (!activeAt(c, t) || !clipRenders(c)) continue;
     if (c.kind === "svg") await prepareSvgFrame(c, t);
@@ -19692,6 +20061,7 @@ async function fastExport(opts = {}) {
       const poll = setInterval(tick, 4);
       tick();
     });
+    const loopT0 = performance.now();
     try {
     for (let f = 0; f < frames; f++) {
       if (renderCancelled || signal.aborted) throw new Error("cancelled");
@@ -19734,9 +20104,7 @@ async function fastExport(opts = {}) {
         up.push(buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf);
         watch.moved();
       }).catch((err) => { setError(err); throw err; }).finally(() => { pixelsInflight--; });
-      const pct = ((f + 1) / frames) * 100;
-      els.exportProgress.style.width = pct.toFixed(1) + "%";
-      els.exportTitle.textContent = `Rendering… ${pct.toFixed(0)}%`;
+      exportFrameProgress("Rendering", f + 1, frames, loopT0);
       if (opts.onProgress) opts.onProgress(0.97 * (f + 1) / frames);
       if (job) reportExportJob(job, { progress: 0.97 * (f + 1) / frames });
     }
@@ -19793,6 +20161,7 @@ async function fastExport(opts = {}) {
     releaseOriginalPlayers();
     els.exportOverlay.classList.add("hidden");
     els.exportNote.textContent = "Rendering your sequence in real time. Keep this tab focused.";
+    renderPill(null);
     if (runtime.pendingSync) syncFromServer();
   }
   return result;
@@ -20436,6 +20805,7 @@ async function webCodecsExport(name, opts = {}) {
   let sessId = null;
   let encoder = null;
   let uploadError = null;
+  let videoBytes = 0, bitrate = 0, loopSecs = 0;   // TSG: what the encoder really wrote, for the result's bitrate check
   const setError = (err) => { if (!uploadError) uploadError = err; };
   let up = null, watch = null, result = null;
   try {
@@ -20473,13 +20843,21 @@ async function webCodecsExport(name, opts = {}) {
       els.preview.height = h;
     }
     const codec = webCodecsAvcCodec();
-    const bitrate = opts.bitrate || webCodecsBitrate(w, h, fps);
+    bitrate = opts.bitrate || webCodecsBitrate(w, h, fps);
     const bitrateMode = getSetting("webCodecsBitrateMode") === "constant" ? "constant" : "variable";
+    // TSG: the graphics card's encoder whenever it takes this size (asked for, so the result can say which one ran)
+    if (opts.hardware == null) {
+      try {
+        opts.hardware = !!(await VideoEncoder.isConfigSupported({ codec, width: w, height: h, bitrate, bitrateMode, framerate: fps,
+          avc: { format: "annexb" }, latencyMode: "quality", hardwareAcceleration: "prefer-hardware" })).supported;
+      } catch { opts.hardware = false; }
+    }
     encoder = new VideoEncoder({
       output: (chunk) => {
         if (uploadError || renderCancelled || signal.aborted) return;
         const buf = new Uint8Array(chunk.byteLength);
         chunk.copyTo(buf);
+        videoBytes += buf.length;
         up.push(buf);
       },
       error: (e) => { uploadError = e; },
@@ -20496,6 +20874,7 @@ async function webCodecsExport(name, opts = {}) {
     await watch.guard(useOriginalPlayers(exportRange().start));   // proxies are for editing — export reads the originals
     exportDecodeBegin();
 
+    const loopT0 = performance.now();
     for (let f = 0; f < frames; f++) {
       if (renderCancelled || signal.aborted) throw new Error("cancelled");
       if (uploadError) throw uploadError;
@@ -20528,13 +20907,12 @@ async function webCodecsExport(name, opts = {}) {
         frame.close();
       }
       watch.moved();
-      const pct = ((f + 1) / frames) * 100;
-      els.exportProgress.style.width = pct.toFixed(1) + "%";
-      els.exportTitle.textContent = `Encoding… ${pct.toFixed(0)}%`;
+      exportFrameProgress("Encoding", f + 1, frames, loopT0);
       if (job) reportExportJob(job, { progress: 0.97 * (f + 1) / frames });
     }
     els.exportTitle.textContent = "Finishing…";
     await watch.guard(encoder.flush());
+    loopSecs = (performance.now() - loopT0) / 1000;
     await watch.guard(up.done());
     if (uploadError) throw uploadError;
     watch.stop();
@@ -20543,6 +20921,12 @@ async function webCodecsExport(name, opts = {}) {
     const end = await fetch("/api/export/end?id=" + sessId, { method: "POST", signal }).then((r) => r.json());
     if (!end.src) throw new Error(end.error || "mux failed");
     result = { outputs: [{ file: decodeURIComponent(end.src.split("/").pop()), ok: true, src: end.src }] };
+    // TSG: what was asked of the encoder and what it did — the bitrate it really wrote, the encoder, the GPU
+    const dur = frames / fps;
+    result.render = { frames, seconds: +loopSecs.toFixed(2), fps: +(frames / Math.max(0.001, loopSecs)).toFixed(1),
+      targetBitrate: bitrate, videoBitrate: Math.round(videoBytes * 8 / Math.max(0.001, dur)),
+      encoder: `H.264 ${opts.hardware ? "hardware encoder" : "software encoder"} (WebCodecs, ${bitrateModeOf()})`,
+      gpu: gpuState.webgl ? gpuName(gpuState.webgl) : null };
     if (job) await reportExportJob(job, { status: "done", src: end.src, result: { summary: opts.summary || "", notes: opts.notes || [], outputs: result.outputs } }, true);
     else {
       const a = document.createElement("a");
@@ -20568,6 +20952,7 @@ async function webCodecsExport(name, opts = {}) {
     releaseOriginalPlayers();
     els.exportOverlay.classList.add("hidden");
     els.exportNote.textContent = "Rendering your sequence in real time. Keep this tab focused.";
+    renderPill(null);
     if (runtime.pendingSync) syncFromServer();
   }
   return result;
@@ -20792,6 +21177,7 @@ $("exportWcMode")?.addEventListener("change", async () => {
   if (!els.exportSetup.classList.contains("hidden")) openExportSetup();
 });
 $("btnCancelExport").addEventListener("click", () => {
+  if (x3Ui.prep) { x3Ui.prep.abort(); return; }   // TSG: while the 360 lens files come in
   if (state.rendering) {
     renderCancelled = true;
     try { exportAbort?.abort(); } catch { }

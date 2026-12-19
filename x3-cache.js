@@ -16,9 +16,10 @@
    store serves both.
 
      piecesFor(ranges, size, piece) · mergeRanges(list, gap) · clipByteRanges(movie, first, last, warm)
-     openStore({ pick, need }) → Store   (pick: show the folder picker if there is no folder yet; need: bytes)
+     openStore({ pick, need, ask }) → Store   (pick: show the folder picker if there is no folder yet; need: bytes)
+     pickFolder() → Store   (a new folder, kept for next time)
      store.plan(file, ranges) → { pieces, missing, bytes }   store.fetch(file, url, missing, { onProgress, signal })
-     store.read(file, start, end) → Uint8Array   store.usage() · store.clear() · store.where */
+     store.read(file, start, end) → Uint8Array   store.readPiece(file, i)   store.usage() · store.clear() · store.where */
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -77,19 +78,18 @@
   async function forgetFolder() { try { await idb("readwrite", (st) => st.delete("folder")); } catch { } }
 
   /** The cache folder: the one the user picked (asked again for permission if needed — call within a click), a new
-   *  pick (pick:true), or the browser's own storage when it has three times `need` to spare. Throws a readable error. */
-  async function openStore({ pick = false, need = 0, preferBrowser = false } = {}) {
+   *  pick (pick:true), or the browser's own storage when it has three times `need` to spare. Throws a readable error.
+   *  ask:false never asks: a folder that needs the user's permission throws (code "permission") instead. */
+  async function openStore({ pick = false, need = 0, preferBrowser = false, ask = true } = {}) {
     if (!preferBrowser && typeof self.showDirectoryPicker === "function") {
       let h = await savedFolder();
       if (h) {
         let p = await h.queryPermission({ mode: "readwrite" });
+        if (p !== "granted" && !ask) throw Object.assign(new Error(`this computer's cache folder “${h.name}” asks for access when you render`), { code: "permission", folder: h.name });
         if (p !== "granted") p = await h.requestPermission({ mode: "readwrite" }).catch(() => "denied");
         if (p !== "granted") h = null;
       }
-      if (!h && pick) {
-        h = await self.showDirectoryPicker({ id: "fablecut-x3-cache", mode: "readwrite", startIn: "documents" });
-        await saveFolder(h);
-      }
+      if (!h && pick) return pickFolder();
       if (h) return new Store(h, "folder", h.name);
     }
     if (navigator.storage && navigator.storage.getDirectory) {
@@ -100,6 +100,13 @@
       return new Store(await (await navigator.storage.getDirectory()).getDirectoryHandle("fablecut-x3", { create: true }), "browser", "browser storage");
     }
     throw new Error("this browser can't keep files: no File System Access and no origin private file system");
+  }
+
+  /** Ask the user for a (new) cache folder and keep it. */
+  async function pickFolder() {
+    const h = await self.showDirectoryPicker({ id: "fablecut-x3-cache", mode: "readwrite", startIn: "documents" });
+    await saveFolder(h);
+    return new Store(h, "folder", h.name);
   }
 
   const keyOf = (file) => `${String(file.name).replace(/[^\w.-]+/g, "_")}-${file.size}-${file.mtime}`;
@@ -175,6 +182,17 @@
       }
       return out;
     }
+    /** One whole cached piece (i) — the last few read are kept in memory, as a decoder reads on through them. */
+    async readPiece(file, i) {
+      const key = keyOf(file) + "/" + i, lru = this.lru || (this.lru = new Map());
+      if (lru.has(key)) { const d = lru.get(key); lru.delete(key); lru.set(key, d); return d; }
+      const ix = await this.index(file);
+      if (!ix.haveSet.has(i)) throw new Error(`${file.name}: bytes ${i * PIECE}… aren't cached`);
+      const d = new Uint8Array(await (await (await (await this.folder(file)).getFileHandle(`c${i}.bin`)).getFile()).arrayBuffer());
+      lru.set(key, d);
+      while (lru.size > 6) lru.delete(lru.keys().next().value);
+      return d;
+    }
     /** Bytes kept (what the indexes say), and per file. */
     async usage() {
       let bytes = 0; const files = [];
@@ -192,7 +210,7 @@
       const names = [];
       for await (const [name, h] of this.dir.entries()) if (h.kind === "directory" && /-\d+-\d+$/.test(name)) names.push(name);
       for (const n of names) await this.dir.removeEntry(n, { recursive: true });
-      this.idx.clear();
+      this.idx.clear(); if (this.lru) this.lru.clear();
       return names.length;
     }
   }
@@ -202,5 +220,5 @@
     return r;
   }
 
-  return { PIECE, mergeRanges, piecesFor, clipByteRanges, openStore, forgetFolder, keyOf, Store };
+  return { PIECE, mergeRanges, piecesFor, clipByteRanges, openStore, pickFolder, forgetFolder, keyOf, Store };
 });
