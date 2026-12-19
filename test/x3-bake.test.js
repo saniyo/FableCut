@@ -31,7 +31,7 @@ test("a bake request is checked before anything runs", () => {
 function station(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fablecut-bake-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const f of ["VID_00.insv", "VID_10.insv", "calib.json", "orient.npz"]) fs.writeFileSync(path.join(dir, f), f);
+  for (const f of ["VID_20260101_120000_00_001.insv", "VID_20260101_120000_10_001.insv", "calib.json", "orient.npz"]) fs.writeFileSync(path.join(dir, f), f);
   const fake = path.join(dir, "render.js");
   fs.writeFileSync(fake, `
 const fs = require("fs"), a = process.argv.slice(2), arg = (k) => a[a.indexOf(k) + 1];
@@ -41,7 +41,7 @@ if (v.views.length !== f1 - f0 || v.start !== f0) { process.stderr.write("views 
 fs.writeFileSync(arg("--progress") + ".00.mp4", String(f1 - f0));
 fs.writeFileSync(arg("--out"), "baked " + arg("--size") + " " + (f1 - f0) + " " + a.includes("--no-audio"));
 `);
-  const side = JSON.stringify({ format: "fablecut-x3", version: 1, raw: { a: path.join(dir, "VID_00.insv"), b: path.join(dir, "VID_10.insv") },
+  const side = JSON.stringify({ format: "fablecut-x3", version: 1, raw: { a: path.join(dir, "VID_20260101_120000_00_001.insv"), b: path.join(dir, "VID_20260101_120000_10_001.insv") },
     calib: path.join(dir, "calib.json"), orient: path.join(dir, "orient.npz"), frames: 100, fps: "30000/1001" });
   return { dir, fake, side };
 }
@@ -49,10 +49,10 @@ fs.writeFileSync(arg("--out"), "baked " + arg("--size") + " " + (f1 - f0) + " " 
 test("POST /api/x3/bake renders a clip's frames once, polled to the end, the file served under its key", async (t) => {
   const s = station(t);
   const dir = makeDataDir(t, seedProject({ media: [
-    { id: "m_x3", name: "rec.mp4", kind: "video", src: "/media/rec.mp4", spherical: { projection: "equirect", sidecar: "/media/rec.x3.json" } },
+    { id: "m_x3", name: "rec.mp4", kind: "video", src: "/media/rec.mp4", spherical: { projection: "equirect", sidecar: "/media/x3/rec.x3.json" } },
     { id: "m_flat", name: "a.mp4", kind: "video", src: "/media/a.mp4" }] }));
-  fs.mkdirSync(path.join(dir, "media"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "media", "rec.x3.json"), s.side);
+  fs.mkdirSync(path.join(dir, "media", "x3"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "media", "x3", "rec.x3.json"), s.side);
   const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_X3_ROOTS: s.dir, FABLECUT_X3_RENDER: s.fake, FABLECUT_X3_PYTHON: process.execPath });
   const post = (body) => fetch(base + "/api/x3/bake", { method: "POST", body: JSON.stringify(body) });
   const body = { media: "m_x3", first: 20, count: 5, projection: "flat", views: views(5), size: "1080x1920" };

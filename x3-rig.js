@@ -2,13 +2,17 @@
    own lens files: the files themselves (byte ranges) and the rig (calibration and the
    camera's orientation on every frame), served by the editor's server.
 
-   A 360 media entry names its recording's sidecar (`spherical.sidecar`, a /media/…
-   file the station's ingest360.py wrote); the sidecar names the raw lens files, the
-   calibration and the orientation on the server's disk. Nothing here takes a path
-   from a request: the media id picks the sidecar, and every file it names must lie
-   inside one of the allowed roots (FABLECUT_X3_ROOTS) after symlinks are resolved,
-   and a lens file must be an .insv / .mp4.
+   A 360 media entry names its recording's sidecar (`spherical.sidecar`); the sidecar
+   names the raw lens files, the calibration and the orientation on the server's disk.
+   Nothing here takes a path from a request, and nothing a client can write is trusted:
+   · the sidecar must be a file the station's ingest360.py put in media/x3/
+     (/media/x3/<name>.x3.json — no editor request writes into media/x3/, media-files.js);
+   · every file it names must lie inside one of the allowed roots (FABLECUT_X3_ROOTS)
+     after symlinks are resolved;
+   · a lens file is an Insta360 lens recording by name (VID_<date>_<time>_00_<n>.insv for
+     lens a, …_10_… for b), the calibration a .json, the orientation an .npz.
 
+     sidecarFile(src, mediaDir)        → the sidecar's path, or throws (403 / 404)
      rawFile(sidecarFile, lens, roots) → the lens file's path ("a" = _00_, "b" = _10_), or throws (code 403 / 404)
      rig(sidecarFile, roots)           → { frames, fps, calib, orient: { R, heading }, raw: { a, b } (size, mtime) }
      readNpz(buffer)                   → { name: { shape, data: Float64Array } } (numpy .npz: stored or deflated, '<f8')
@@ -38,12 +42,33 @@ function readSidecar(sidecarFile) {
   if (!s || s.format !== "fablecut-x3" || !s.raw) throw fail(400, "not an Insta360 X3 sidecar (format fablecut-x3)");
   return s;
 }
+/** The sidecar a 360 media entry names: only a file directly in media/x3/ named <name>.x3.json — the station
+ *  writes there, no editor request does (an uploaded or moved file can't become a sidecar). */
+function sidecarFile(src, mediaDir) {
+  let s;
+  try { s = decodeURIComponent(String(src || "")); } catch { throw fail(400, "the sidecar's path is malformed"); }
+  const m = /^\/media\/x3\/([^/\\]+\.x3\.json)$/.exec(s);
+  if (!m || m[1].startsWith(".")) throw fail(403, "a recording's sidecar is /media/x3/<name>.x3.json — the station's ingest360.py writes it there");
+  let real, dir;
+  try { dir = fs.realpathSync(path.join(mediaDir, "x3")); real = fs.realpathSync(path.join(dir, m[1])); }
+  catch { throw fail(404, "the recording's sidecar is missing"); }
+  if (path.dirname(real) !== dir || !fs.statSync(real).isFile()) throw fail(403, "a recording's sidecar is a file in media/x3/");
+  return real;
+}
+const LENS_NAME = { a: /^[A-Za-z]+(?:_[A-Za-z]+)*_\d{8}_\d{6}_00_\d+\.insv$/, b: /^[A-Za-z]+(?:_[A-Za-z]+)*_\d{8}_\d{6}_10_\d+\.insv$/ };
 function rawFile(sidecarFile, lens, roots) {
   if (lens !== "a" && lens !== "b") throw fail(400, "lens is a or b");
   const s = readSidecar(sidecarFile), f = s.raw[lens];
   if (typeof f !== "string" || !f) throw fail(404, `the sidecar names no lens ${lens} file`);
   const real = inside(f, roots);
-  if (!/\.(insv|mp4)$/i.test(real)) throw fail(403, "a lens file is an .insv or .mp4");
+  // the file itself (after links), by the camera's own naming: VID_<date>_<time>_00_<n>.insv is lens a, _10_ lens b
+  if (!LENS_NAME[lens].test(path.basename(real))) throw fail(403, `lens ${lens} is an Insta360 recording named like VID_20260907_194749_${lens === "a" ? "00" : "10"}_008.insv`);
+  return real;
+}
+/** The calibration (.json) or orientation (.npz) a sidecar names, inside the roots. */
+function rigFile(f, ext, roots) {
+  const real = inside(f, roots);
+  if (path.extname(real).toLowerCase() !== ext) throw fail(403, `the recording's ${ext === ".json" ? "calibration is a .json" : "orientation is an .npz"} file`);
   return real;
 }
 
@@ -83,8 +108,8 @@ function readNpz(buf) {
 const r6 = (v) => Math.round(v * 1e6) / 1e6;
 function rig(sidecarFile, roots) {
   const s = readSidecar(sidecarFile);
-  const calib = JSON.parse(fs.readFileSync(inside(s.calib, roots), "utf8"));
-  const npz = readNpz(fs.readFileSync(inside(s.orient, roots)));
+  const calib = JSON.parse(fs.readFileSync(rigFile(s.calib, ".json", roots), "utf8"));
+  const npz = readNpz(fs.readFileSync(rigFile(s.orient, ".npz", roots)));
   if (!npz.R || !npz.heading) throw fail(500, "orient.npz has no R / heading");
   const raw = {};
   for (const lens of ["a", "b"]) { const f = rawFile(sidecarFile, lens, roots), st = fs.statSync(f); raw[lens] = { size: st.size, mtime: Math.round(st.mtimeMs), name: path.basename(f) }; }
@@ -96,4 +121,4 @@ function rig(sidecarFile, roots) {
   };
 }
 
-module.exports = { rawFile, rig, readNpz, readNpy, inside, readSidecar };
+module.exports = { sidecarFile, rawFile, rigFile, rig, readNpz, readNpy, inside, readSidecar };
