@@ -112,7 +112,7 @@ function createExportJobs(opts) {
      *  kind "transcribe" turns files' speech into words and saves them (fablecut_transcribe).
      *  A scopes job's `image` flag also returns that still as a JPEG data URL,
      *  which is how fablecut_frame shows an agent the composed program picture. */
-    request({ kind = "export", range, profile, delivery = null, deliveries = null, name = null, time, revision, project = null, where = "auto", matte = null, mask = null, track = null, transcribe = null, image = false, engine = null }) {
+    request({ kind = "export", range, profile, delivery = null, deliveries = null, name = null, time, revision, project = null, where = "auto", matte = null, mask = null, track = null, transcribe = null, image = false, engine = null, local360 = false }) {
       if (!["auto", "tab", "headless"].includes(where)) throw Object.assign(new Error("where must be auto, tab or headless"), { code: 400 });
       if (engine != null && !["auto", "fast", "webcodecs"].includes(engine)) throw Object.assign(new Error("engine must be auto, fast or webcodecs"), { code: 400 });
       if (!["export", "scopes", "track", "transcribe"].includes(kind)) throw Object.assign(new Error("kind must be export, scopes, track or transcribe"), { code: 400 });
@@ -122,6 +122,8 @@ function createExportJobs(opts) {
       if (busy) throw Object.assign(new Error(`${busy.kind === "scopes" ? "scope reading" : busy.kind === "track" ? "tracking job" : busy.kind === "transcribe" ? "transcription" : "export"} ${busy.id} is still ${busy.status} — wait for it, or cancel it`), { code: 409 });
       const tabs = opts.editors();
       if (where === "tab" && !tabs) throw Object.assign(new Error("no editor tab is open — open the editor, or use where:\"headless\""), { code: 409 });
+      // TSG: 360 clips from their lens files on the tab's own GPU — a tab on the user's computer, never the headless one here
+      if (local360 === true && kind === "export" && (where === "headless" || !tabs)) throw Object.assign(new Error("local360 renders in the open editor tab on the user's computer — open the editor there (where:\"tab\"), or leave local360 out and the server renders the 360 clips"), { code: 409 });
       const now = Date.now();
       const j = {
         id: "x_" + Math.random().toString(36).slice(2, 10), kind, status: "pending", progress: 0,
@@ -135,6 +137,7 @@ function createExportJobs(opts) {
         transcribe: kind === "transcribe" && transcribe ? transcribe : null,
         image: kind === "scopes" && !!image,
         engine: kind === "export" && engine && engine !== "auto" ? engine : null,   // TSG: fast | webcodecs, null = the tab decides
+        local360: kind === "export" && local360 === true,   // TSG: 360 clips from their lens files in the tab (else the server bakes them)
         via: where === "headless" || (where === "auto" && !tabs) ? "headless" : "tab",
         created: now, updated: now,
       };
@@ -146,7 +149,7 @@ function createExportJobs(opts) {
     },
     get(id) { const j = jobs.get(id); return j ? view(j) : null; },
     /** What a tab needs to run the job (headless pages fetch it by id). */
-    ticket(id) { const j = jobs.get(id); return j ? { id: j.id, kind: j.kind, range: j.range, profile: j.profile, delivery: j.delivery || null, deliveries: j.deliveries || null, name: j.name || null, time: j.time, revision: j.revision, project: j.project || null, matte: j.matte || null, mask: j.mask || null, track: j.track || null, transcribe: j.transcribe || null, image: !!j.image, engine: j.engine || null, status: j.status } : null; },
+    ticket(id) { const j = jobs.get(id); return j ? { id: j.id, kind: j.kind, range: j.range, profile: j.profile, delivery: j.delivery || null, deliveries: j.deliveries || null, name: j.name || null, time: j.time, revision: j.revision, project: j.project || null, matte: j.matte || null, mask: j.mask || null, track: j.track || null, transcribe: j.transcribe || null, image: !!j.image, engine: j.engine || null, local360: !!j.local360, status: j.status } : null; },
     /** First tab to claim a pending job runs it. */
     claim(id) {
       const j = jobs.get(id);

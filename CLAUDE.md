@@ -2483,6 +2483,14 @@ cache is a folder a copy of the file goes to its `renders/`. It needs a secure p
 is missing the dialog says which and offers **Render on server instead**. A clip at
 another speed than 1, or inside a composition, renders from its panorama.
 
+The first time, the dialog suggests **Choose a cache folder (recommended)**: a
+recording's lens files take hundreds of MB and the browser's own storage sits on the
+system drive; **Use browser storage** (or cancelling the folder picker) keeps them there.
+An agent renders the same way with `fablecut_export {where:"tab", engine:"webcodecs",
+local360:true}`: the open tab fetches what is missing into its cache (the job's stage
+shows it), renders, and the reply says the encoder, GPU and bitrate written; it needs the
+cache chosen once in that tab (the job can't ask the user).
+
 **Render on: Server** hands the export to a browser on the server (as `fablecut_export`
 with `where:"headless"`), encoded by its ffmpeg; the tab may close meanwhile. Before it
 renders, the server renders each 360 clip with lens files from them (`render.py`, one

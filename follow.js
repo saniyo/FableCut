@@ -215,6 +215,23 @@
 
   /** x / y keys kept so the frame stays on the picture where the picture covers the canvas:
    *  |x| ≤ (dw − W) / 2 (and y). room: {x, y} in px, or null on an axis the picture doesn't cover. → share of keys clamped per axis. */
+  /** Where the follow is weak — the subject turned, was covered or blurred — so the user checks those moments:
+   *  [[t0, t1], …] (sample times) where the match quality stays below `below` for at least `min` samples in a row.
+   *  WEAK: the level per method (the colour match runs lower than the detail match for the same certainty). */
+  const WEAK = { colour: 0.5, detail: 0.6 };
+  function uncertain(samples, below, min = 3) {
+    const out = [];
+    let start = -1;
+    for (let i = 0; i <= samples.length; i++) {
+      const weak = i < samples.length && samples[i][3] < below;
+      if (weak && start < 0) start = i;
+      if (!weak && start >= 0) {
+        if (i - start >= min) out.push([samples[start][0], samples[i - 1][0]]);
+        start = -1;
+      }
+    }
+    return out;
+  }
   function clampToRoom(keys, room) {
     const out = { x: 0, y: 0 };
     for (const ax of ["x", "y"]) {
@@ -227,5 +244,5 @@
     return out;
   }
 
-  return { unwrap, smoothSeries, thin, keys360, keysFlat, mergeKeys, wrap180, binOf, colourModel, colourStep, createColourTracker, clampToRoom };
+  return { unwrap, smoothSeries, thin, keys360, keysFlat, mergeKeys, wrap180, binOf, colourModel, colourStep, createColourTracker, clampToRoom, uncertain, WEAK };
 });

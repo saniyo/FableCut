@@ -151,3 +151,22 @@ test("an export request refuses a name that isn't text, and a name with outputs 
   assert.equal((await post({ where: "auto", outputs: [{ preset: "master" }], name: "x" })).status, 400);
   assert.equal((await post({ where: "auto", name: 7 })).status, 400);
 });
+
+test("local360 renders in the open tab only: refused headless or with no tab; it reaches the tab's ticket", { skip }, async (t) => {
+  const { base } = await boot(t);
+  const post = (body) => fetch(base + "/api/export/request", { method: "POST", body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  assert.equal((await post({ where: "headless", local360: true })).status, 409, "the headless browser here has no user GPU and no cache");
+  assert.equal((await post({ where: "auto", local360: true })).status, 409, "no tab is open: nothing to render it");
+  assert.equal((await post({ where: "tab", local360: "yes" })).status, 400);
+  const tab = fakeTab(t, base);
+  await tab.connected();
+  const r = await post({ where: "tab", engine: "webcodecs", local360: true });
+  assert.equal(r.status, 200, r.body.error);
+  const ticket = await tab.next();
+  assert.equal(ticket.local360, true); assert.equal(ticket.engine, "webcodecs");
+  await fetch(base + "/api/export/job/cancel?id=" + r.body.id, { method: "POST" });
+  const plain = await post({ where: "tab" });
+  assert.equal(plain.status, 200, plain.body.error);
+  assert.equal((await tab.next()).local360, false, "without it the server renders the 360 clips");
+  await fetch(base + "/api/export/job/cancel?id=" + plain.body.id, { method: "POST" });
+});

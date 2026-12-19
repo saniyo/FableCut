@@ -17,7 +17,7 @@
 
      piecesFor(ranges, size, piece) · mergeRanges(list, gap) · clipByteRanges(movie, first, last, warm)
      openStore({ pick, need, ask }) → Store   (pick: show the folder picker if there is no folder yet; need: bytes)
-     pickFolder() → Store   (a new folder, kept for next time)
+     pickFolder() → Store   (a new folder, kept for next time)   folderState() → null | { name, permission }
      store.plan(file, ranges) → { pieces, missing, bytes }   store.fetch(file, url, missing, { onProgress, signal })
      store.read(file, start, end) → Uint8Array   store.readPiece(file, i)   store.usage() · store.clear() · store.where */
 (function (root, factory) {
@@ -80,13 +80,15 @@
   /** The cache folder: the one the user picked (asked again for permission if needed — call within a click), a new
    *  pick (pick:true), or the browser's own storage when it has three times `need` to spare. Throws a readable error.
    *  ask:false never asks: a folder that needs the user's permission throws (code "permission") instead. */
-  async function openStore({ pick = false, need = 0, preferBrowser = false, ask = true } = {}) {
+  async function openStore({ pick = false, need = 0, preferBrowser = false, ask = true, fallback = true } = {}) {
     if (!preferBrowser && typeof self.showDirectoryPicker === "function") {
       let h = await savedFolder();
       if (h) {
         let p = await h.queryPermission({ mode: "readwrite" });
         if (p !== "granted" && !ask) throw Object.assign(new Error(`this computer's cache folder “${h.name}” asks for access when you render`), { code: "permission", folder: h.name });
         if (p !== "granted") p = await h.requestPermission({ mode: "readwrite" }).catch(() => "denied");
+        // fallback:false — a refused folder is an answer, not a reason to use the browser's storage instead
+        if (p !== "granted" && !fallback) throw Object.assign(new Error(`access to the cache folder “${h.name}” was refused`), { code: "permission", folder: h.name });
         if (p !== "granted") h = null;
       }
       if (!h && pick) return pickFolder();
@@ -102,6 +104,15 @@
     throw new Error("this browser can't keep files: no File System Access and no origin private file system");
   }
 
+  /** The cache folder chosen before, and whether it may be used without asking: null | { name, permission }. */
+  async function folderState() {
+    if (typeof self.showDirectoryPicker !== "function") return null;
+    const h = await savedFolder();
+    if (!h) return null;
+    let permission = "prompt";
+    try { permission = await h.queryPermission({ mode: "readwrite" }); } catch { }
+    return { name: h.name, permission };
+  }
   /** Ask the user for a (new) cache folder and keep it. */
   async function pickFolder() {
     const h = await self.showDirectoryPicker({ id: "fablecut-x3-cache", mode: "readwrite", startIn: "documents" });
@@ -220,5 +231,5 @@
     return r;
   }
 
-  return { PIECE, mergeRanges, piecesFor, clipByteRanges, openStore, pickFolder, forgetFolder, keyOf, Store };
+  return { PIECE, mergeRanges, piecesFor, clipByteRanges, openStore, pickFolder, folderState, forgetFolder, keyOf, Store };
 });

@@ -1382,6 +1382,7 @@
       `Followed the subject in ${t.clip} ${t.from}–${t.to} s (${t.samples} frames; hold ${t.hold}, smooth ${t.smooth}): keyed ${Object.entries(t.keys || {}).map(([k, n]) => `${k} ×${n}`).join(", ")}`,
       `Match quality min ${t.quality.min} · mean ${t.quality.mean} (≥ 0.8 is solid).`,
       t.lostAt && t.lostAt.length ? `Lost it at ${t.lostAt.join(", ")} s — the keys stop there; follow again from there with a spot that has more detail, or a bigger size.` : "",
+      t.uncertain && t.uncertain.length ? `Tracking was uncertain around ${t.uncertain.map(([a, b]) => a === b ? `${a}` : `${a}–${b}`).join(", ")} s (match below ${t.weakBelow}): look at those moments with fablecut_frame {time} — the subject may have slipped out of place.` : "",
       t.note || "",
       `Project revision ${t.revision}. Check it with fablecut_frame {time} at a few moments.`,
     ].filter(Boolean).join("\n");
