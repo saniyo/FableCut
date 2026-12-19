@@ -45,6 +45,9 @@ const {
 const Templates = require("./templates");
 const Workflows = require("./workflows");
 const { probeFile } = require("./media-probe");
+const X3Rig = require("./x3-rig");
+// TSG: folders a 360 render may read Insta360 X3 lens files and rigs from (sidecars name them); default: media/ only
+const X3_ROOTS = () => (process.env.FABLECUT_X3_ROOTS || "").split(path.delimiter).filter(Boolean).concat([MEDIA_DIR]);
 const MediaLib = require("./media-lib");
 const { createProxies } = require("./proxy");
 const { createMediaFiles, canonicalSrc } = require("./media-files");
@@ -126,6 +129,7 @@ const inflight = new Map();   // TSG: res -> {url, since, port, range}
 /* TSG: what the user is doing in the open editor (playhead, selection, tool).
    The editor POSTs it as it changes; agents GET /api/presence. Memory only. */
 let presence = null;
+const presenceTabs = new Map();   // tab id → its last report
 function broadcast(event = "change", data = event) {
   const payload = `event: ${event}\ndata: ${data}\n\n`;
   for (const res of sseClients) res.write(payload);
@@ -1751,17 +1755,41 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  /* API (TSG): presence — the open editor reports, agents read */
+  /* API (TSG): presence — the open editor tabs report, agents read. GET: the latest report, plus
+     `tabs` (each tab's last report, newest first: tab, ageMs, focus, playing, caps…); ?tab=<id> one tab's. */
   if (p === "/api/presence") {
     if (req.method === "POST") {
       try {
         const b = JSON.parse((await readBody(req)).toString("utf8") || "{}");
         presence = { ...b, at: Date.now() };
+        presenceTabs.set(String(b.tab || "?"), presence);
+        for (const [k, v] of presenceTabs) if (Date.now() - v.at > 10 * 60_000) presenceTabs.delete(k);
         sendJSON(res, 200, { ok: true });
       } catch { sendJSON(res, 400, { error: "body must be JSON" }); }
       return;
     }
-    sendJSON(res, 200, presence ? { ...presence, ageMs: Date.now() - presence.at } : { none: true });
+    const now = Date.now(), one = url.searchParams.get("tab");
+    if (one) { const v = presenceTabs.get(one); sendJSON(res, v ? 200 : 404, v ? { ...v, ageMs: now - v.at } : { error: "no such tab" }); return; }
+    const tabs = [...presenceTabs.values()].sort((x, y) => y.at - x.at).slice(0, 12)
+      .map((v) => ({ tab: v.tab || "?", ageMs: now - v.at, ua: v.ua, focus: v.focus, playing: v.playing, time: v.time, revision: v.revision, caps: v.caps, clipWindow: v.clipWindow }));
+    sendJSON(res, 200, presence ? { ...presence, ageMs: now - presence.at, tabs } : { none: true });
+    return;
+  }
+
+  /* API (TSG): a 360 clip rendered from the camera's own lens files on this computer.
+     GET /api/x3/raw?media=<id>&lens=a|b — the lens file's bytes (Range), named by the recording's sidecar;
+     GET /api/x3/rig?media=<id> — calibration and orientation per frame. No path ever comes from the request:
+     the media id picks the sidecar, and the files it names must lie in FABLECUT_X3_ROOTS (x3-rig.js). */
+  if ((p === "/api/x3/raw" || p === "/api/x3/rig") && req.method === "GET") {
+    try {
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+      const id = url.searchParams.get("media") || "", m = (doc.media || []).find((x) => x.id === id);
+      if (!m || !m.spherical || !m.spherical.sidecar) { sendJSON(res, 404, { error: `no 360 media ${JSON.stringify(id)} with a sidecar in the open project` }); return; }
+      const side = resolveSrc(m.spherical.sidecar);
+      if (!side) { sendJSON(res, 404, { error: "the recording's sidecar is missing" }); return; }
+      if (p === "/api/x3/rig") { sendJSON(res, 200, X3Rig.rig(side, X3_ROOTS())); return; }
+      serveFile(req, res, X3Rig.rawFile(side, url.searchParams.get("lens"), X3_ROOTS()));
+    } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: String(e.message || e) }); }
     return;
   }
 

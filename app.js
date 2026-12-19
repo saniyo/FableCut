@@ -6403,6 +6403,7 @@ els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
 
 /* TSG presence: tell the server where the user is (playhead, selection, tool)
    so the agent can see it. Sent only when something changed, at most 2×/s. */
+const presenceTab = (() => { try { let t = sessionStorage.getItem("fc.tab"); if (!t) { t = Math.random().toString(36).slice(2, 8); sessionStorage.setItem("fc.tab", t); } return t; } catch { return Math.random().toString(36).slice(2, 8); } })();
 (function presenceReporter() {
   let last = "";
   setInterval(() => {
@@ -6415,7 +6416,8 @@ els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
     });
     const under = project.clips.filter((c) => c.track && c.track[0] === "V" && c.start <= state.time && state.time < c.start + c.duration)
       .map((c) => ({ id: c.id, name: c.name, track: c.track }));
-    const body = { time: +state.time.toFixed(3), playing: !!state.playing, tool: state.tool || "select",
+    const body = { tab: presenceTab, ua: (/(Chrome|Edg|Firefox|Safari)\/[\d.]+/.exec(navigator.userAgent) || [""])[0],
+      time: +state.time.toFixed(3), playing: !!state.playing, tool: state.tool || "select",
       focus: state.selId || null, selected: sel, underPlayhead: under, revision: project.revision,
       clipWindow: slipPop ? { clip: slipPop.clip, mode: slipPop.mode() } : null,
       undoDepth: runtime.undo.length, inOut: [project.inPoint ?? null, project.outPoint ?? null],
