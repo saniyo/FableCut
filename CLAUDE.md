@@ -234,6 +234,19 @@ Rules:
   or probe with ffprobe.
 - The user may be editing while you write: see "Editing at the same time" below.
 
+### A tab left open across an update
+
+The server knows which build of the editor it serves (`build-id.js`: a hash of the files a
+tab loads) and puts it in the page it serves. A tab sends its build when it subscribes to
+the server's events, and agent jobs (`fablecut_export`, `fablecut_track`, `fablecut_scopes`,
+timeline frames, transcription) go only to tabs on the current build: a tab loaded before an
+update would run them with code that no longer matches. Such a tab shows **The editor was
+updated — reload this tab** with a **Reload** button (it never reloads by itself), and a job
+asked for `where:"tab"` while only older tabs are open is refused with "the open editor tab
+is out of date … — reload it" (`where:"auto"` then uses a background browser).
+`GET /api/build` gives the build; `GET /api/presence` lists each tab's `build` and `stale`,
+and `sse: {build, current, stale}` counts every subscribed tab, an older one too.
+
 ### Editing at the same time
 
 The user and an agent can edit one timeline at once; nothing is locked while

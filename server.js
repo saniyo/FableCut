@@ -47,6 +47,7 @@ const Workflows = require("./workflows");
 const { probeFile } = require("./media-probe");
 const X3Rig = require("./x3-rig");
 const X3Bake = require("./x3-bake");
+const BuildId = require("./build-id");
 const View360 = require("./view360");
 // TSG: folders a 360 render may read Insta360 X3 lens files and rigs from (sidecars name them); default: media/ only
 /* TSG: 360 clips of an export rendered on this server from their lens files (render.py, one bake at a time) */
@@ -145,6 +146,10 @@ const inflight = new Map();   // TSG: res -> {url, since, port, range}
    The editor POSTs it as it changes; agents GET /api/presence. Memory only. */
 let presence = null;
 const presenceTabs = new Map();   // tab id → its last report
+/* TSG: the editor's build (build-id.js): a tab says which it was served with; jobs go only to tabs on this one */
+const currentBuild = BuildId.memo(ROOT);
+const freshTabs = () => [...sseClients].filter((r) => r.fcBuild && r.fcBuild === currentBuild());
+const staleTabs = () => [...sseClients].filter((r) => !r.fcBuild || r.fcBuild !== currentBuild());
 function broadcast(event = "change", data = event) {
   const payload = `event: ${event}\ndata: ${data}\n\n`;
   for (const res of sseClients) res.write(payload);
@@ -732,18 +737,22 @@ const exportJobs = createExportJobs({
   url: (id) => `http://localhost:${PORT}/?exportJob=${encodeURIComponent(id)}`,
   // a transcription's headless browser keeps its profile, so the speech model is downloaded once
   keepProfile: (kind) => kind === "transcribe" ? path.join(ANALYSIS_DIR, "browser-profile") : null,
-  // TSG: an export goes to the tabs that said they have a video encoder (EventSource ?enc=1) when
-  // there are any, so a tab that could only send frames to the server does not take it first
+  // TSG: a job goes only to tabs on the current build (an older tab would run it with code that no longer matches),
+  // and an export to the tabs that said they have a video encoder (EventSource ?enc=1) when there are any, so a
+  // tab that could only send frames to the server does not take it first
   broadcast: (ev, data) => {
     if (ev === "export") {
       let t = null;
       try { t = JSON.parse(data); } catch {}
-      const able = t && (t.kind || "export") === "export" && t.engine !== "fast" ? [...sseClients].filter((r) => r.fcEncoder) : [];
-      if (able.length) { for (const r of able) r.write(`event: export\ndata: ${data}\n\n`); return; }
+      const fresh = freshTabs();
+      const able = t && (t.kind || "export") === "export" && t.engine !== "fast" ? fresh.filter((r) => r.fcEncoder) : [];
+      for (const r of able.length ? able : fresh) r.write(`event: export\ndata: ${data}\n\n`);
+      return;
     }
     broadcast(ev, data);
   },
-  editors: () => sseClients.size,
+  editors: () => freshTabs().length,
+  staleEditors: () => staleTabs().length,
 });
 
 /* Static file with HTTP Range support (required for <video> seeking) */
@@ -1789,18 +1798,21 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST") {
       try {
         const b = JSON.parse((await readBody(req)).toString("utf8") || "{}");
-        presence = { ...b, at: Date.now() };
+        presence = { ...b, build: typeof b.build === "string" ? b.build.slice(0, 40) : null, at: Date.now() };
         presenceTabs.set(String(b.tab || "?"), presence);
         for (const [k, v] of presenceTabs) if (Date.now() - v.at > 10 * 60_000) presenceTabs.delete(k);
         sendJSON(res, 200, { ok: true });
       } catch { sendJSON(res, 400, { error: "body must be JSON" }); }
       return;
     }
-    const now = Date.now(), one = url.searchParams.get("tab");
-    if (one) { const v = presenceTabs.get(one); sendJSON(res, v ? 200 : 404, v ? { ...v, ageMs: now - v.at } : { error: "no such tab" }); return; }
+    const now = Date.now(), one = url.searchParams.get("tab"), build = currentBuild();
+    const stale = (v) => !v.build || v.build !== build;   // TSG: an older build takes no jobs — it should be reloaded
+    if (one) { const v = presenceTabs.get(one); sendJSON(res, v ? 200 : 404, v ? { ...v, ageMs: now - v.at, stale: stale(v) } : { error: "no such tab" }); return; }
     const tabs = [...presenceTabs.values()].sort((x, y) => y.at - x.at).slice(0, 12)
-      .map((v) => ({ tab: v.tab || "?", ageMs: now - v.at, ua: v.ua, focus: v.focus, playing: v.playing, time: v.time, revision: v.revision, caps: v.caps, clipWindow: v.clipWindow }));
-    sendJSON(res, 200, presence ? { ...presence, ageMs: now - presence.at, tabs } : { none: true });
+      .map((v) => ({ tab: v.tab || "?", ageMs: now - v.at, ua: v.ua, focus: v.focus, playing: v.playing, time: v.time, revision: v.revision, caps: v.caps, clipWindow: v.clipWindow, build: v.build || null, stale: stale(v) }));
+    // every tab subscribed to events, by build — a tab of an older editor posts no presence, but it is counted here
+    const sse = { build, current: freshTabs().length, stale: staleTabs().length };
+    sendJSON(res, 200, presence ? { ...presence, ageMs: now - presence.at, stale: stale(presence), tabs, sse } : { none: true, tabs: [], sse });
     return;
   }
 
@@ -1859,6 +1871,8 @@ const server = http.createServer(async (req, res) => {
     });
     res.write("data: hello\n\n");
     res.fcEncoder = url.searchParams.get("enc") === "1";   // TSG: this tab can encode video itself
+    res.fcBuild = String(url.searchParams.get("v") || "").slice(0, 40);   // TSG: the build this tab was served with
+    res.write(`event: build\ndata: ${currentBuild()}\n\n`);   // a tab on another one shows "reload"
     sseClients.add(res);
     req.on("close", () => sseClients.delete(res));
     return;
@@ -1894,10 +1908,22 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  /* API (TSG): the editor's build — GET /api/build → {build, files} (the tab gets it in index.html) */
+  if (p === "/api/build" && req.method === "GET") { sendJSON(res, 200, { build: currentBuild(), files: BuildId.clientFiles(ROOT) }); return; }
+
   /* Static app files */
   let file = p === "/" ? "/index.html" : p;
   file = path.normalize(path.join(ROOT, file));
   if (!file.startsWith(ROOT + path.sep)) { res.writeHead(403); res.end(); return; }
+  if (file === path.join(ROOT, "index.html") && req.method === "GET") {
+    // TSG: the page carries its build, and its scripts are fetched for that build (never an older cached copy)
+    fs.readFile(file, "utf8", (err, html) => {
+      if (err) { res.writeHead(404); res.end("Not found"); return; }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(BuildId.stampHtml(html, currentBuild()));
+    });
+    return;
+  }
   serveFile(req, res, file);
 });
 
@@ -1909,6 +1935,12 @@ setInterval(() => {
     if (v) broadcast("versions", JSON.stringify({ project: projects.peekActive(), action: "auto" }));
   } catch { }
 }, 60_000).unref();
+
+/* TSG: an update on disk (a deploy without a restart) tells the open tabs at once: they show "reload" */
+{
+  let told = currentBuild();
+  setInterval(() => { const b = currentBuild(); if (b !== told) { told = b; broadcast("build", b); } }, 5000).unref();
+}
 
 server.listen(PORT, HOST, () => {
   console.log(`\n  FableCut running →  http://localhost:${PORT}\n`);

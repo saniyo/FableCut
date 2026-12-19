@@ -97,6 +97,7 @@ const ANIMATABLE = ["x", "y", "scale", "rotation", "opacity", "volume", "pan", "
 /* 360 clips: the view module (view360.js). viewYaw keys turn the short way round. */
 const View360 = self.FableCutView360;
 const X3Local = self.FableCutX3Local || null, X3Cache = self.FableCutX3Cache || null;   // TSG: final 360 frames from the lens files
+const PAGE_BUILD = (document.querySelector('meta[name="fablecut-build"]') || {}).content || "";   // TSG: the build this page was served with (see showReloadBanner)
 // the monitor's 360 camera tool (see "360 CAMERA"): on unless the user switched it off in this browser
 const view360Ui = { look: (() => { try { return localStorage.getItem("fc.view360.look") !== "0"; } catch { return true; } })(), drag: null, wheelAt: 0 };
 const TRANSITIONS = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down",
@@ -1784,7 +1785,9 @@ function projectJSONHere() {
   return out;
 }
 function listenSSE() {
-  const es = new EventSource("/api/events" + (typeof VideoEncoder === "function" ? "?enc=1" : ""));   // TSG: enc = this tab can encode video (exports go to such tabs first)
+  // TSG: enc = this tab can encode video (exports go to such tabs first); v = the build it was served with (jobs go only to the current one)
+  const es = new EventSource("/api/events?" + new URLSearchParams({ ...(typeof VideoEncoder === "function" ? { enc: "1" } : {}), v: PAGE_BUILD }));
+  es.addEventListener("build", (e) => { if (e.data && e.data !== PAGE_BUILD) showReloadBanner(); });
   // Named events: "change" = project/media/library; "profiles" = encoding-profiles.json only
   es.addEventListener("change", () => { noteActivity(); syncFromServer(); scheduleOfflineCheck(); });
   es.addEventListener("proxy", (e) => onProxyEvent(e.data));
@@ -6402,6 +6405,24 @@ els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
   });
 })();
 
+/* TSG: the build this page was served with (build-id.js). The server sends its own on connecting and after an update:
+   a tab on an older build takes no agent jobs, and says so with a banner — it never reloads by itself (work in it
+   might be lost). */
+function showReloadBanner() {
+  if (document.getElementById("reloadBanner")) return;
+  const b = document.createElement("div");
+  b.id = "reloadBanner"; b.className = "reload-banner"; b.setAttribute("role", "alert");
+  b.innerHTML = `<span>The editor was updated — reload this tab to use the new version. Until then it takes no agent jobs (exports, tracking, scopes).</span>`
+    + `<button type="button" class="btn tiny primary">Reload</button><button type="button" class="btn tiny" title="Hide for now">✕</button>`;
+  const [reload, hide] = b.querySelectorAll("button");
+  reload.addEventListener("click", async () => {
+    if (state.exporting) { toast("An export is running in this tab — reload when it is done"); return; }
+    try { await flushSave(); } catch { }
+    location.reload();
+  });
+  hide.addEventListener("click", () => b.remove());
+  document.body.appendChild(b);
+}
 /* TSG presence: tell the server where the user is (playhead, selection, tool)
    so the agent can see it. Sent only when something changed, at most 2×/s. */
 const presenceTab = (() => { try { let t = sessionStorage.getItem("fc.tab"); if (!t) { t = Math.random().toString(36).slice(2, 8); sessionStorage.setItem("fc.tab", t); } return t; } catch { return Math.random().toString(36).slice(2, 8); } })();
@@ -6417,7 +6438,7 @@ const presenceTab = (() => { try { let t = sessionStorage.getItem("fc.tab"); if 
     });
     const under = project.clips.filter((c) => c.track && c.track[0] === "V" && c.start <= state.time && state.time < c.start + c.duration)
       .map((c) => ({ id: c.id, name: c.name, track: c.track }));
-    const body = { tab: presenceTab, ua: (/(Chrome|Edg|Firefox|Safari)\/[\d.]+/.exec(navigator.userAgent) || [""])[0],
+    const body = { tab: presenceTab, build: PAGE_BUILD, ua: (/(Chrome|Edg|Firefox|Safari)\/[\d.]+/.exec(navigator.userAgent) || [""])[0],
       time: +state.time.toFixed(3), playing: !!state.playing, tool: state.tool || "select",
       focus: state.selId || null, selected: sel, underPlayhead: under, revision: project.revision,
       clipWindow: slipPop ? { clip: slipPop.clip, mode: slipPop.mode() } : null,

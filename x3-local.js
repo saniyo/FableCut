@@ -62,22 +62,55 @@
     constructor(rec, store, width, height) {
       this.rec = rec; this.store = store;
       this.lens = Lens.createLensRenderer({ rig: rec.rig, width, height });
-      this.next = -1; this.dec = null; this.stats = { pairs: 0, restarts: 0 };
+      this.next = -1; this.dec = null; this.stats = { pairs: 0, restarts: 0, repairs: 0 };
+      this.touched = { a: new Set(), b: new Set() }; this.repaired = { a: new Set(), b: new Set() };
     }
     get canvas() { return this.lens.canvas; }
     async frame(k, view) {
-      if (this.next < 0 || k < this.next - 1 || k > this.next + 90) this.restart(k);
-      while (this.next <= k) {
-        const [fa, fb] = await Promise.all([this.take("a", this.next), this.take("b", this.next)]);
-        try { this.lens.measure(fa, fb); } finally { fa.close(); fb.close(); }
-        this.next++; this.stats.pairs++;
+      for (;;) {
+        try {
+          if (this.next < 0 || k < this.next - 1 || k > this.next + 90) this.restart(k);
+          while (this.next <= k) {
+            const pa = this.take("a", this.next), pb = this.take("b", this.next);
+            let fa, fb;
+            try { [fa, fb] = await Promise.all([pa, pb]); }
+            catch (e) {   // the other lens's frame, if it still comes, is closed; its failure is this one's
+              pa.then((f) => f.close(), () => { }); pb.then((f) => f.close(), () => { });
+              throw e;
+            }
+            try { this.lens.measure(fa, fb); } finally { fa.close(); fb.close(); }
+            this.next++; this.stats.pairs++;
+          }
+          break;
+        } catch (e) {
+          // a cached piece damaged on disk (the wrong length, or bytes the decoder can't decode): fetch the pieces this
+          // stretch read again — each piece once — and decode it again; when every piece it read was fetched again
+          // already, the failure is the render's error
+          if (!e || !e.repairable || !(await this.repair())) throw e;
+          this.stats.repairs++;
+          this.next = -1;
+        }
       }
       this.lens.draw(k, view);
       return this.lens.canvas;
     }
+    /** Fetch again the pieces read since the last restart that haven't been fetched again yet (both lenses); false: none left. */
+    async repair() {
+      this.closeDecoders();
+      let any = false;
+      for (const l of ["a", "b"]) {
+        const L = this.rec.lenses[l], pieces = [...this.touched[l]].filter((i) => !this.repaired[l].has(i));
+        if (!pieces.length) continue;
+        await this.store.fetch(L.file, L.url, pieces, { force: true });
+        for (const i of pieces) this.repaired[l].add(i);
+        any = true;
+      }
+      return any;
+    }
     /** Start decoding again WARM frames before k (from the sync sample before them). */
     restart(k) {
       this.closeDecoders(); this.lens.resetGain(); this.stats.restarts++;
+      this.touched = { a: new Set(), b: new Set() };
       const win = this.rec.windows.find((w) => k >= w.first && k <= w.last);
       if (!win) throw new Error(`frame ${k} of ${this.rec.name} isn't in what was planned for this render`);
       const start = Math.max(0, k - WARM);   // k ≥ win.first, so this is inside the planned bytes
@@ -100,10 +133,15 @@
     }
     async bytes(L, s) {
       const P = Cache.PIECE, i0 = Math.floor(s.offset / P), i1 = Math.floor((s.offset + s.size - 1) / P);
-      if (i0 === i1) { const p = await this.store.readPiece(L.file, i0); return p.subarray(s.offset - i0 * P, s.offset - i0 * P + s.size); }
+      const read = async (i) => {
+        this.touched[L.lens].add(i);
+        try { return await this.store.readPiece(L.file, i); }
+        catch (e) { throw Object.assign(e, { repairable: true }); }   // missing or damaged: fetching it again mends it
+      };
+      if (i0 === i1) { const p = await read(i0); return p.subarray(s.offset - i0 * P, s.offset - i0 * P + s.size); }
       const out = new Uint8Array(s.size);
       for (let i = i0; i <= i1; i++) {
-        const p = await this.store.readPiece(L.file, i), a = Math.max(s.offset, i * P), b = Math.min(s.offset + s.size, (i + 1) * P);
+        const p = await read(i), a = Math.max(s.offset, i * P), b = Math.min(s.offset + s.size, (i + 1) * P);
         out.set(p.subarray(a - i * P, b - i * P), a - s.offset);
       }
       return out;
@@ -112,7 +150,7 @@
     async take(l, i) {
       const d = this.dec[l], name = `lens ${l.toUpperCase()} of ${this.rec.name}`;
       for (;;) {
-        if (d.err) throw new Error(`${name}: the decoder failed (${d.err.message || d.err})`);
+        if (d.err) throw Object.assign(new Error(`${name}: the decoder failed (${d.err.message || d.err})`), { repairable: true });
         const f = d.out.get(i);
         if (f) {
           d.out.delete(i);
@@ -162,7 +200,7 @@
           const mv = Mp4.parseMovie(store ? await store.moov(file, url, Mp4.findMoov) : await Mp4.findMoov(rangeReader(url), file.size));
           if (!mv || !mv.samples.length) throw new Error(`no video in lens ${l.toUpperCase()} of ${r.name}`);
           const order = Mp4.presentationOrder(mv.samples);
-          r.lenses[l] = { file, url, mv, order, shown: new Map(order.map((k, i) => [Math.round(mv.samples[k].pts * 1e6), i])) };
+          r.lenses[l] = { lens: l, file, url, mv, order, shown: new Map(order.map((k, i) => [Math.round(mv.samples[k].pts * 1e6), i])) };
         }
         recs.set(r.id, r);
       }
@@ -188,7 +226,7 @@
     }
     await measure();
     const sources = new Map(), shots = new Map();
-    const stats = { frames: 0, waitMs: 0 };
+    const stats = { frames: 0, waitMs: 0, repairs: 0 };
 
     /** Fetch pieces into the cache, one file after another, with one progress for all of them. */
     async function fill(list, { onProgress, signal } = {}) {
@@ -254,7 +292,9 @@
             src = new LensPair(e.rec, store, width, height); sources.set(id, src);
           }
           const k = sourceFrame(clip || e.clip, t, e.rec.fps, e.rec.frames);
-          shots.set(id, await src.frame(k, view));
+          const before = src.stats.repairs;
+          try { shots.set(id, await src.frame(k, view)); }
+          finally { stats.repairs += src.stats.repairs - before; }
           stats.frames++;
         }
         stats.waitMs += performance.now() - w0;

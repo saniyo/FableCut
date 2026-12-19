@@ -4952,3 +4952,11 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .render-pill.warn { border-color: #ffd166; color: #ffd166; }
+
+/* TSG: a tab left open across an update of the editor */
+.reload-banner {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 10000; display: flex; gap: 10px; align-items: center;
+  max-width: min(760px, 96vw); padding: 8px 12px; border-radius: 0 0 10px 10px;
+  background: #ffd166; color: #1b1b1f; font: 13px/1.35 system-ui, sans-serif; box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
+}
+.reload-banner .btn.tiny:not(.primary) { background: transparent; color: #1b1b1f; border-color: rgba(0, 0, 0, .3); }
