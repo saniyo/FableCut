@@ -27,11 +27,20 @@ test("a clip shows the recording's frame a player shows at that moment", () => {
   assert.equal(X3Local.parseFps("30000/1001"), FPS);
 });
 
-test("a clip at another speed isn't rendered from its lenses (yet)", () => {
-  assert.equal(X3Local.unsupported({ props: {} }), "");
-  assert.equal(X3Local.unsupported({ props: { speed: 1 } }), "");
-  assert.match(X3Local.unsupported({ props: { speed: 2 } }), /speed/);
-  assert.match(X3Local.unsupported({ props: {}, keyframes: { speed: [{ t: 0, v: 1 }, { t: 1, v: 2 }] } }), /speed/);
+test("a clip at another speed shows the recording's frames at that speed — through the editor's media time with a ramp", () => {
+  const EditOps = require("../edit-ops");
+  assert.equal(X3Local.unsupported({ kind: "video", props: { speed: 2 } }), "");
+  const fast = { start: 8, in: 8, duration: 4, props: { speed: 2 } };
+  assert.equal(X3Local.sourceFrame(fast, 10, FPS), Math.floor(12 * FPS + 1e-6 * FPS));   // 2 s in at 2× = 4 s of the file
+  const ks = Array.from({ length: 30 }, (_, f) => X3Local.sourceFrame(fast, 8 + f / 30, FPS));
+  for (let i = 1; i < ks.length; i++) assert.ok(ks[i] - ks[i - 1] >= 1 && ks[i] - ks[i - 1] <= 2, "skips one recording frame in two, never goes back");
+  const slow = { start: 0, in: 0, duration: 4, props: { speed: 0.5 } };
+  assert.equal(X3Local.sourceFrame(slow, 1, FPS), Math.floor(0.5 * FPS));
+  // a speed ramp: the editor's own media time decides (2× then 1×)
+  const ramp = { kind: "video", start: 0, in: 0, duration: 4, props: { speed: 1 }, keyframes: { speed: [{ t: 0, v: 2 }, { t: 2, v: 2 }, { t: 2.01, v: 1, ease: "linear" }] } };
+  const mt = EditOps.mediaTimeAt(ramp, 3);
+  assert.ok(mt > 4.9 && mt < 5.1);
+  assert.equal(X3Local.sourceFrame(ramp, 3, FPS, Infinity, EditOps.mediaTimeAt), Math.floor((mt + 1e-6) * FPS));
 });
 
 test("the bytes a window of frames needs start at the sync sample before its warm-up", () => {

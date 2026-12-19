@@ -6,13 +6,16 @@
    (x3-cache), decoded by two WebCodecs decoders and rendered through the clip's view on the GPU
    (x3-lens) — render.py's picture, frame for frame, without the server.
 
-   A clip shows the recording's frame k = ⌊(in + t − start) · fps⌋ at timeline time t (the frame a
-   player shows; the proxy's frames are the recording's). Before a clip's first frame 15 frames warm
-   the brightness match up, as render.py does before each part it renders.
+   A clip shows the recording's frame k = ⌊media time · fps⌋ at timeline time t (the frame a player
+   shows; the proxy's frames are the recording's) — media time through the clip's speed and speed
+   ramps (the editor's mediaTimeAt). A faster clip skips frames (they are still decoded in order, so
+   the brightness match runs on as in render.py), a slower one shows a frame again. Before a clip's
+   first frame 15 frames warm the brightness match up, as render.py does before each part it renders.
+   A clip inside a composition renders at the composition's size.
 
-     sourceFrame(clip, t, fps, frames) → k          unsupported(clip) → why not, or ""
+     sourceFrame(clip, t, fps, frames, mediaTime?) → k    unsupported(clip) → why not, or ""
      lensPlan(movie, windows, warm) → { ranges, windows: [{ first, last, k0, k1 }] }
-     open({ store?, items: [{ clip, media, first, last }], width, height, rigOf }) → Session
+     open({ store?, items: [{ clip, media, first, last, width?, height? }], width, height, rigOf, mediaTime? }) → Session
        session.need → { bytes, missing, recordings }       what this render needs, and what the cache lacks of it
        session.attach(store)                               a cache opened later (within a click)
        session.fetch({ onProgress, signal })  ·  session.cacheWhole({ onProgress, signal })
@@ -28,17 +31,15 @@
   const WARM = 15;
 
   const parseFps = (f) => { const [a, b] = String(f || "30000/1001").split("/").map(Number); return b ? a / b : a || 30000 / 1001; };
-  /** The recording's frame a 360 clip shows at timeline time t. */
-  function sourceFrame(clip, t, fps, frames = Infinity) {
-    const mt = (+clip.in || 0) + (t - (+clip.start || 0));
+  /** The recording's frame a 360 clip shows at timeline time t. mediaTime(clip, t): the editor's (speed ramps);
+   *  without it, in + (t − start) · speed. */
+  function sourceFrame(clip, t, fps, frames = Infinity, mediaTime = null) {
+    const speed = clip.props && Number.isFinite(+clip.props.speed) && +clip.props.speed > 0 ? +clip.props.speed : 1;
+    const mt = mediaTime ? mediaTime(clip, t) : (+clip.in || 0) + (t - (+clip.start || 0)) * speed;
     return Math.max(0, Math.min(frames - 1, Math.floor((mt + 1e-6) * fps)));
   }
-  /** Why a clip can't be rendered from its lenses (the server's bake says the same), or "". */
-  function unsupported(clip) {
-    const p = clip.props || {}, kf = clip.keyframes || {};
-    if ((p.speed != null && +p.speed !== 1) || (kf.speed && kf.speed.length)) return "it plays at another speed (a 360 clip renders from its lenses at speed 1 for now)";
-    return "";
-  }
+  /** Why a clip can't be rendered from its lenses, or "" (every 360 video clip can: any speed, in a composition too). */
+  function unsupported(clip) { return clip && clip.kind && clip.kind !== "video" ? "it isn't a video clip" : ""; }
   /** What windows of frames (presentation order) need decoded from one lens file: the byte ranges, and per
    *  window the decode-order samples k0…k1 from the sync sample before its warm-up. */
   function lensPlan(movie, windows, warm = WARM) {
@@ -59,8 +60,8 @@
 
   /* ── one clip: two decoders, one renderer ── */
   class LensPair {
-    constructor(rec, store, width, height) {
-      this.rec = rec; this.store = store;
+    constructor(rec, store, width, height, win = null) {
+      this.rec = rec; this.store = store; this.win = win;   // the clip's own planned frames (windows of one recording can overlap)
       this.lens = Lens.createLensRenderer({ rig: rec.rig, width, height });
       this.next = -1; this.dec = null; this.stats = { pairs: 0, restarts: 0, repairs: 0 };
       this.touched = { a: new Set(), b: new Set() }; this.repaired = { a: new Set(), b: new Set() };
@@ -111,7 +112,9 @@
     restart(k) {
       this.closeDecoders(); this.lens.resetGain(); this.stats.restarts++;
       this.touched = { a: new Set(), b: new Set() };
-      const win = this.rec.windows.find((w) => k >= w.first && k <= w.last);
+      // this clip's own window: another clip's that also holds k may end sooner (a clip at another speed, overlapping)
+      const win = this.win && k >= this.win.first && k <= this.win.last ? this.win
+        : this.rec.windows.filter((w) => k >= w.first && k <= w.last).sort((a, b) => b.last - a.last)[0];
       if (!win) throw new Error(`frame ${k} of ${this.rec.name} isn't in what was planned for this render`);
       const start = Math.max(0, k - WARM);   // k ≥ win.first, so this is inside the planned bytes
       this.dec = {};
@@ -188,7 +191,7 @@
   }
 
   /** Open a render: the recordings' rigs and movie boxes (fetched once into the cache), and what the cache needs. */
-  async function open({ store, items, width, height, rigOf }) {
+  async function open({ store, items, width, height, rigOf, mediaTime = null }) {
     const recs = new Map(), clips = new Map();
     for (const it of items) {
       let r = recs.get(it.media.id);
@@ -206,7 +209,7 @@
       }
       const w = { first: it.first, last: it.last };
       r.windows.push(w);
-      clips.set(it.clip.id, { rec: r, clip: it.clip, win: w });
+      clips.set(it.clip.id, { rec: r, clip: it.clip, win: w, width: it.width || width, height: it.height || height });
     }
     const need = { bytes: 0, missing: 0, recordings: [] };
     for (const r of recs.values()) for (const l of ["a", "b"]) r.lenses[l].plan = lensPlan(r.lenses[l].mv, r.windows.map((w) => [w.first, w.last]));
@@ -289,9 +292,9 @@
           let src = sources.get(id);
           if (!src) {
             if (!store) throw new Error("no cache to read the lens files from");
-            src = new LensPair(e.rec, store, width, height); sources.set(id, src);
+            src = new LensPair(e.rec, store, e.width, e.height, e.win); sources.set(id, src);
           }
-          const k = sourceFrame(clip || e.clip, t, e.rec.fps, e.rec.frames);
+          const k = sourceFrame(clip || e.clip, t, e.rec.fps, e.rec.frames, mediaTime);
           const before = src.stats.repairs;
           try { shots.set(id, await src.frame(k, view)); }
           finally { stats.repairs += src.stats.repairs - before; }

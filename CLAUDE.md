@@ -2497,7 +2497,9 @@ which encoder ran, the GPU, the bitrate asked and written, and the speed, and wh
 cache is a folder a copy of the file goes to its `renders/`. It needs a secure page
 (http://localhost or https) for WebCodecs, WebGL2 and somewhere to keep files; when one
 is missing the dialog says which and offers **Render on server instead**. A clip at
-another speed than 1, or inside a composition, renders from its panorama.
+another speed (or with a speed ramp) shows the recording's frames at that speed — every
+frame decoded in order, so a fast clip costs more — and a clip inside a composition renders
+at the composition's size.
 
 The first time, the dialog suggests **Choose a cache folder (recommended)**: a
 recording's lens files take hundreds of MB and the browser's own storage sits on the
@@ -2513,16 +2515,8 @@ renders, the server renders each 360 clip with lens files from them (`render.py`
 clip at a time, on its processor: `POST /api/x3/bake`, kept in `analysis/x3bake/` under
 a key of what was asked, so a second export of the same cut reuses them), and the clip is
 drawn from that — the same frames and views as on this computer. Every export job does
-this (`fablecut_export` too); its progress shows the stage. A clip without lens files, at
-another speed, or inside a composition renders from its panorama.
-
-**Station bake.** `x3-bake.js` renders 360 clips straight from the camera's raw lens files named by the
-sidecar, through the station's `render.py`, with the clip's camera evaluated on every
-frame by the same code (`view360.js`):
-`node x3-bake.js --out exports/ride.mp4 [--size 1080x1920] [--jobs 8]` (on the station,
-after `. env.sh`). For now it bakes a timeline made only of back-to-back 360 clips at
-speed 1 (their sound is the recording's own); titles and other footage on the timeline
-aren't drawn by it.
+this (`fablecut_export` too); its progress shows the stage. Clips at another speed and inside
+compositions are rendered too; a 360 file without lens files renders from its panorama.
 
 **Agents:**
 
