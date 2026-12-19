@@ -70,7 +70,7 @@ test("tools/list advertises well-formed tools", async (t) => {
   const { result } = await mcp.request("tools/list");
   assert.ok(Array.isArray(result.tools) && result.tools.length > 0);
   for (const tool of result.tools) {
-    assert.match(tool.name, /^fablecut_[a-z_]+$/, `odd tool name: ${tool.name}`);
+    assert.match(tool.name, /^fablecut_[a-z0-9_]+$/, `odd tool name: ${tool.name}`);   // TSG: digits too (fablecut_360)
     assert.ok(tool.description && tool.description.length > 20, `${tool.name} needs a real description`);
     assert.equal(tool.inputSchema.type, "object", `${tool.name} inputSchema must be an object schema`);
     for (const req of tool.inputSchema.required || []) {

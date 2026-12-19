@@ -225,3 +225,41 @@ test("the GPU line names the card from the WebGL renderer string", () => {
   assert.equal(gpuName("Apple M2"), "Apple M2");
   assert.equal(gpuName(null), "an unknown GPU");
 });
+
+test("setView360 aims a 360 clip: values, keys at a time, a point of the sphere, the projection's range", () => {
+  const d = doc360();
+  ProjectOps.applyPatch(d, [{ op: "updateMedia", id: "m360", set: { spherical: { projection: "equirect" } } }], {});
+  const run = (op) => ProjectOps.applyPatch(d, [{ op: "setView360", id: "v", ...op }], {});
+  const v = () => d.clips[0];
+  // plain values for the whole clip; yaw wraps, the rest stay in range
+  run({ set: { viewYaw: 400, viewPitch: 120, viewFov: 84 } });
+  assert.equal(v().props.viewYaw, 40); assert.equal(v().props.viewPitch, 90); assert.equal(v().props.viewFov, 84);
+  // key:true keys at `at` (clip time); a keyed channel then keys by default
+  run({ set: { viewYaw: 10 }, at: 2, key: true });
+  run({ set: { viewYaw: -170 }, at: 6 });
+  assert.deepEqual(v().keyframes.viewYaw, [{ t: 2, v: 10 }, { t: 6, v: -170 }]);
+  run({ set: { viewYaw: 20 }, at: 2 });   // the key at that time changes, no second key
+  assert.deepEqual(v().keyframes.viewYaw.map((k) => k.v), [20, -170]);
+  assert.throws(() => run({ set: { viewYaw: 5 }, key: false }), /viewYaw of v is keyed/);
+  // a point of the sphere picture: x = yaw, y = pitch (0.75, 0.25 → yaw 90°, pitch 45°)
+  assert.throws(() => run({ lookAt: { x: 0.75, y: 0.25 }, key: false }), /viewYaw of v is keyed/);
+  run({ lookAt: { x: 0.75, y: 0.25 }, at: 4 });   // keyed yaw keys there; the unkeyed pitch is a plain value
+  assert.equal(v().keyframes.viewYaw.find((k) => k.t === 4).v, 90);
+  assert.equal(v().props.viewPitch, 45);
+  // a little planet: only the yaw follows a point; the field of view moves into the planet's range
+  run({ set: { viewProjection: "planet", viewPitch: -90 } });
+  assert.equal(v().props.viewFov, 84);   // 84 is a planet fov too
+  run({ set: { viewFov: 30 } });
+  assert.equal(v().props.viewFov, 60);
+  run({ set: { viewProjection: "flat" } });
+  assert.equal(v().props.viewFov, 60);
+  run({ set: { viewFov: 290 } });
+  assert.equal(v().props.viewFov, 150);
+  // refusals
+  assert.throws(() => run({ set: { viewZoom: 2 } }), /set takes viewYaw/);
+  assert.throws(() => run({ set: { viewYaw: 1 }, at: 99 }), /outside v/);
+  assert.throws(() => run({ lookAt: { x: 2, y: 0 } }), /fractions 0…1/);
+  assert.throws(() => ProjectOps.applyPatch(d, [{ op: "setView360", id: "t", set: { viewYaw: 1 } }], {}), /isn't a clip of a 360 file/);
+  v().locked = true;
+  assert.throws(() => run({ set: { viewYaw: 1 } }), /locked/);
+});

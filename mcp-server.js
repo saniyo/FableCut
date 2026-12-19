@@ -572,6 +572,30 @@ const TOOLS = [
     },
   },
   {
+    name: "fablecut_360",
+    description: "Look at and aim a 360 clip's camera (a video clip of a spherical file, e.g. an Insta360 X3 recording). With just {clip}: a picture of the whole sphere at one moment — the panorama with a degree grid (x = yaw −180…+180° along the equator, 0 = where the camera was heading; y = pitch +90 at the top … −90 at the bottom; a line every 30°), the frame this clip shows outlined in yellow (a yellow dot at its centre, a cyan dot at the top of its picture, which shows the roll) — and its yaw / pitch / roll / fov / projection and keys in words. To aim it: lookAt:{x, y} (a point of that picture as fractions 0…1 — what to put in the middle of the frame) or set:{yaw, pitch, roll, fov, projection:'flat'|'planet'} (degrees; a little planet is projection 'planet', pitch −90, fov 200…300). A channel that already has keys is keyed at `time`; key:true keys an unkeyed one there (a camera move = calls at two or more times), key:false sets a plain value for the whole clip. The reply shows the sphere again with the new frame. What the camera sees: fablecut_frame {time}. Keep a moving subject in view: fablecut_track {follow}.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clip: { type: "string", description: "The 360 clip's id (the compact view marks its file 360(equirect))" },
+        time: { type: "number", description: "Timeline seconds (default: the editor's playhead when it is over the clip, else the clip's start)" },
+        lookAt: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"], description: "Aim the frame's centre at this point of the sphere picture: fractions 0…1 of its width (yaw) and height (pitch)" },
+        set: {
+          type: "object",
+          properties: {
+            yaw: { type: "number", description: "Degrees, > 0 turns right" }, pitch: { type: "number", description: "Degrees −90…90, > 0 looks up" },
+            roll: { type: "number", description: "Degrees −180…180, > 0 turns the picture clockwise" }, fov: { type: "number", description: "The frame's horizontal angle, degrees (flat 20…150, planet 60…330)" },
+            projection: { type: "string", enum: ["flat", "planet"] },
+          },
+          description: "View values to set (any of them)",
+        },
+        key: { type: "boolean", description: "true: key the values at time · false: plain values for the whole clip (refused on a keyed channel) · default: key the channels that already have keys, plain values for the rest" },
+        width: { type: "number", description: "The picture's width in px, 360…2048 (default 1440; the height is half)" },
+      },
+      required: ["clip"],
+    },
+  },
+  {
     name: "fablecut_track",
     description: "Follow something in a video clip frame by frame (motion tracking, in the editor: an open tab, else headless Chrome / Edge) and store it on the clip as a named track (props.tracks) — or, with follow:{hold?, smooth?}, keep it in the frame: the clip's camera (a 360 clip's viewYaw / viewPitch, an ordinary clip's x / y) is keyed to hold it, tracked from `at` to both ends. Then, in the same call, make a mask follow it (apply:{mask}) or pin another clip to it (apply:{clip} — a title, sticker, blur box… its x / y, and optionally scale / rotation, get keyframes that ride on the track, keeping where it is at `at`). What to follow: region {x, y, w, h} or point {x, y} (+ size), as fractions of the clip's picture (0…1, y down) at time `at`; or leave both out with apply:{mask} to follow what that mask covers. To re-apply an existing track, pass its name with apply and no region. Pick something with detail (a corner, a logo, text, an eye), not a flat area; the result reports match quality (≥ 0.8 is solid) and where the region was lost, if it was. Check the outcome with fablecut_scopes or by looking at the keyed clip.",
     inputSchema: {
@@ -1705,6 +1729,45 @@ function apiBytes(urlPath) {
   });
 }
 
+/* fablecut_360 (TSG): the whole sphere of a 360 clip with its frame on it (GET /api/x3/sphere), and aiming it (setView360). */
+async function sphereTool(args) {
+  if (!(await ensureUIServer())) throw new Error(`the editor server is not running and could not be started on port ${PORT}`);
+  const proj = readProject();
+  const c = (proj.clips || []).find((x) => x.id === args.clip);
+  if (!c) throw new Error(`no clip ${JSON.stringify(args.clip)} on the open timeline (fablecut_get_project {compact:true} lists them)`);
+  let time = Number.isFinite(args.time) ? args.time : null;
+  if (time == null) {
+    try {
+      const p = (await apiJSON("GET", "/api/presence")).body;
+      if (p && Number.isFinite(p.time) && p.time >= c.start && p.time < c.start + c.duration) time = p.time;
+    } catch { }
+  }
+  if (time == null) time = c.start;
+  let note = "";
+  if (args.lookAt || args.set) {
+    const names = { yaw: "viewYaw", pitch: "viewPitch", roll: "viewRoll", fov: "viewFov", projection: "viewProjection" }, set = {};
+    for (const [k, v] of Object.entries(args.set || {})) {
+      if (!names[k]) throw new Error(`set takes yaw, pitch, roll, fov, projection — not ${k}`);
+      set[names[k]] = v;
+    }
+    const op = { op: "setView360", id: c.id, at: time, ...(Object.keys(set).length ? { set } : {}), ...(args.lookAt ? { lookAt: args.lookAt } : {}), ...(args.key != null ? { key: !!args.key } : {}) };
+    note = String(await callTool("fablecut_patch_project", { ops: [op] })) + "\n";
+  }
+  const w = Number.isFinite(args.width) ? args.width : 1440;
+  const r = await apiJSON("GET", `/api/x3/sphere?clip=${encodeURIComponent(c.id)}&time=${time}&width=${w}`);
+  if (r.status !== 200) throw new Error(note + (r.body && r.body.error || `the sphere picture failed (${r.status})`));
+  const sp = r.body, v = sp.view, deg = (x) => (x > 0 ? "+" : "") + x.toFixed(1) + "°";
+  const keys = Object.entries(sp.keys || {}).map(([k, ts]) => `${k} ×${ts.length} (${ts.slice(0, 8).map((t) => t.toFixed(2)).join(", ")}${ts.length > 8 ? ", …" : ""} s)`).join(" · ");
+  const text = note +
+    `${sp.clip}${sp.name ? ` "${sp.name}"` : ""} at ${sp.time.toFixed(2)} s (${sp.local.toFixed(2)} s into the clip, ${sp.mediaTime.toFixed(2)} s into the file): ` +
+    `yaw ${deg(v.yaw)} · pitch ${deg(v.pitch)} · roll ${deg(v.roll)} · fov ${v.fov.toFixed(1)}° · ${v.projection}.\n` +
+    `Keys (seconds into the clip): ${keys || "none — one view for the whole clip"}.\n` +
+    `The picture (${sp.size[0]}×${sp.size[1]}) is the whole sphere: x = yaw −180…+180° (labels along the equator; 0 = where the camera was heading), ` +
+    `y = pitch +90 at the top … −90 at the bottom (labels at the left edge), a line every 30°. Yellow: the frame this clip shows, the dot its centre; ` +
+    `cyan dot: the top of its picture (shows the roll).\n` +
+    `Aim it: fablecut_360 {clip:"${sp.clip}", time:${sp.time}, lookAt:{x, y}} with x, y as fractions of this picture, or set:{yaw, pitch, roll, fov, projection}.`;
+  return [{ type: "text", text }, { type: "image", data: sp.image, mimeType: "image/jpeg" }];
+}
 async function frameTool(args) {
   /* Timeline mode: no path. The compositor lives in the browser, so this rides
      the same job queue the scopes reading uses, with image:true. Text mode
@@ -1868,6 +1931,8 @@ async function trackTool(args) {
 /* ── Tool implementations ── */
 async function callTool(name, args, attempt = 0) {
   switch (name) {
+    case "fablecut_360":
+      return sphereTool(args);
     case "fablecut_track":
       return trackTool(args);
     case "fablecut_export":
