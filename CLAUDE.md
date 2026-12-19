@@ -1681,6 +1681,8 @@ stay, so an In, an Out and a loop on another channel live side by side.
 | Out | `fade-out` · `pop-out` · `slide-up-out` · `slide-down-out` · `slide-left-out` · `slide-right-out` · `zoom-out` · `spin-out` · `whip-out` · `sink-blur` · `draw-off` |
 | At (emphasis) | `pulse` · `shake` · `wobble` · `bounce` · `flash` |
 | Loop | `float` · `breathe` · `sway` · `spin` · `wiggle` |
+| 360 (camera moves, 360 clips only) | `whip-180` · `whip-180-left` (at) · `slow-orbit` (loop) |
+| View (360 clips only) | `view-forward` · `view-back` · `view-down` · `view-planet` |
 
 Every In / Out / At preset is 0.35–1 s long; `length` stretches it (a clip
 shorter than the preset squeezes it in). A saved preset is a JSON file in
@@ -2520,6 +2522,15 @@ compositions are rendered too; a 360 file without lens files renders from its pa
 
 **Agents:**
 
+- Views and moves by name: `fablecut_360 {clip, time, preset:"view-planet"}` sets a view
+  (as `set` does: keys where the clip has keys), `preset:"whip-180"` keys a camera move from
+  `time` (`slow-orbit` over the whole clip); the same as `applyPreset`. A view is a preset of
+  its own kind, `{name, kind:"view", view:{viewYaw, viewPitch, viewRoll, viewFov,
+  viewProjection}}` in `library/presets/`; keep the view at a time as one with
+  `{op:"savePreset", id, name, view:true, at}` (or **Save view** in the Inspector and the clip
+  window), and a camera move made of keys with `savePreset` as for any animation. Views and
+  moves go on 360 clips only. In the editor the **Views** and **Moves** rows list the built-in
+  ones and the saved ones.
 - Look first: `fablecut_360 {clip, time?}` answers with a picture of the whole sphere at
   that moment (default: the editor's playhead over the clip, else its start): the panorama
   with a grid every 30° — x is yaw −180…+180° (labels along the equator; 0 = where the

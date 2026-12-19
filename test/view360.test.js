@@ -246,3 +246,39 @@ test("setView360 aims a 360 clip: values, keys at a time, a point of the sphere,
   v().locked = true;
   assert.throws(() => run({ set: { viewYaw: 1 } }), /locked/);
 });
+
+test("360 presets: views set like the camera, moves key it from a time, both saved as files, only on 360 clips", () => {
+  const Templates = require("../templates");
+  // the built-in views are the editor's View buttons
+  for (const [id, pr] of Object.entries(View360.PRESETS)) assert.deepEqual(Templates.findPreset("view-" + id).view, pr.set, id);
+  assert.equal(Templates.normalizePreset({ name: "Mine", kind: "view", view: { viewYaw: 30.123456, viewProjection: "planet" } }, true).view.viewYaw, 30.1235);
+  assert.throws(() => Templates.normalizePreset({ name: "Bad", view: { viewProjection: "fisheye" } }, true), /flat \| planet/);
+  assert.throws(() => Templates.normalizePreset({ name: "Bad", view: { zoom: 2 } }, true), /a view sets/);
+  const d = doc360();
+  ProjectOps.applyPatch(d, [{ op: "updateMedia", id: "m360", set: { spherical: { projection: "equirect" } } }, { op: "updateClip", id: "v", set: { props: { viewYaw: 30 } } }], {});
+  const saved = [];
+  const run = (ops) => { const r = ProjectOps.applyPatch(d, ops, { savedItems: (kind) => kind === "presets" ? saved : [] }); for (const [k, x] of r.toSave) if (k === "presets") saved.push(x); return r; };
+  const v = () => d.clips[0];
+  // a view: plain values where unkeyed
+  run([{ op: "applyPreset", id: "v", preset: "view-planet" }]);
+  assert.equal(v().props.viewProjection, "planet"); assert.equal(v().props.viewPitch, -90); assert.equal(v().props.viewFov, 260);
+  run([{ op: "applyPreset", id: "v", preset: "view-forward" }]);
+  assert.equal(v().props.viewProjection, "flat"); assert.equal(v().props.viewFov, 90);
+  // a whip from 2 s: yaw keys 30 → 120 → 210 over half a second (90° steps turn the right way)
+  assert.equal(v().props.viewYaw, 0, "Forward looks ahead");
+  run([{ op: "updateClip", id: "v", set: { props: { viewYaw: 30 } } }, { op: "applyPreset", id: "v", preset: "whip-180", at: 2 }]);
+  assert.deepEqual(v().keyframes.viewYaw.map((k) => [k.t, k.v]), [[2, 30], [2.25, 120], [2.5, 210]]);
+  assert.equal(View360.viewAt(v(), 2.5).yaw, -150);
+  // a slow orbit over the whole clip; a saved camera move and a saved view come back by name
+  run([{ op: "applyPreset", id: "v", preset: "slow-orbit" }]);
+  assert.equal(v().keyframes.viewYaw.length, 5);
+  run([{ op: "savePreset", id: "v", name: "My orbit", anchor: "whole" }, { op: "savePreset", id: "v", name: "Rider", view: true, at: 0 }]);
+  assert.ok(saved.find((p) => p.id === "my-orbit").keys.viewYaw, "a camera move is a preset of the view channels");
+  assert.deepEqual(saved.find((p) => p.id === "rider").view, { viewYaw: 30, viewPitch: 0, viewRoll: 0, viewFov: 90, viewProjection: "flat" });
+  run([{ op: "updateClip", id: "v", set: { keyframes: { viewYaw: null } } }, { op: "applyPreset", id: "v", preset: "rider", at: 1, key: true }]);
+  assert.deepEqual(v().keyframes.viewYaw, [{ t: 1, v: 30 }]);
+  // not on an ordinary clip
+  assert.throws(() => run([{ op: "applyPreset", id: "t", preset: "whip-180" }]), /moves a 360 camera/);
+  assert.throws(() => run([{ op: "applyPreset", id: "t", preset: "view-back" }]), /isn't a clip of a 360 file/);
+  assert.throws(() => run([{ op: "savePreset", id: "t", name: "X", view: true }]), /isn't a clip of a 360 file/);
+});

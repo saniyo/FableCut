@@ -4,6 +4,10 @@
 
    A PRESET is a named animation that fits any visual clip:
      { id, name, group, anchor: "in" | "out" | "at" | "whole", length, keys: { channel: [{t, v, ease?}] }, props? }
+   or (TSG) a 360 VIEW — where a 360 clip's camera looks, in absolute values:
+     { id, name, group: "View", kind: "view", view: { viewYaw?, viewPitch?, viewRoll?, viewFov?, viewProjection? } }
+   set like the editor's camera controls (a keyed channel keys at the time; project-ops / app.js apply it).
+   The 360 camera's channels (viewYaw …) can be keyed by an animation preset too: a camera move.
    "in" plays from the clip's start, "out" ends at its end, "at" plays at a
    given time (an emphasis), "whole" spans the clip (a loop; its key times are
    fractions 0…1 of the clip). Key values are relative to the clip's own value
@@ -37,7 +41,12 @@
   const ANCHORS = ["in", "out", "at", "whole"];
   /** Channels a preset may key. scale and opacity multiply the clip's value; the rest add to it. */
   const CHANNELS = ["x", "y", "scale", "rotation", "opacity", "blur", "anchorX", "anchorY", "trimStart", "trimEnd", "trimOffset",
-    "brightness", "saturation", "hue", "grayscale", "shake", "rgbSplit", "glow", "fontSize", "letterSpacing", "pathOffset"];
+    "brightness", "saturation", "hue", "grayscale", "shake", "rgbSplit", "glow", "fontSize", "letterSpacing", "pathOffset",
+    "viewYaw", "viewPitch", "viewRoll", "viewFov"];   // TSG: a 360 clip's camera (degrees, added to where it looks)
+  const VIEW_KEYS = ["viewYaw", "viewPitch", "viewRoll", "viewFov"];
+  /** TSG: does a preset move a 360 camera (a view preset, or keys on its channels)? Such presets go on 360 clips only. */
+  const isViewPreset = (p) => !!(p && p.kind === "view");
+  const moves360 = (p) => !!(p && (isViewPreset(p) || (p.keys && Object.keys(p.keys).some((ch) => VIEW_KEYS.includes(ch)))));
   const MULTIPLY = new Set(["scale", "opacity"]);
   const PRESET_PROPS = ["motionBlur", "motionBlurSamples"];
   const REST = { scale: 1, opacity: 1, brightness: 100, saturation: 100, trimEnd: 100 };
@@ -111,7 +120,20 @@
       return { x, y };
     } },
   ].map((p) => ({ ...p, group: "Loop", anchor: "whole" }));
-  const PRESETS = [...IN, ...OUT, ...AT, ...LOOP];
+  /* TSG: where a 360 clip's camera looks (the same values as the editor's View buttons, view360.js PRESETS) */
+  const VIEW = [
+    { id: "view-forward", name: "Forward", view: { viewYaw: 0, viewPitch: 0, viewRoll: 0, viewFov: 90, viewProjection: "flat" } },
+    { id: "view-back", name: "Back", view: { viewYaw: 180, viewPitch: 0, viewRoll: 0, viewFov: 90, viewProjection: "flat" } },
+    { id: "view-down", name: "Down", view: { viewPitch: -60, viewRoll: 0, viewFov: 100, viewProjection: "flat" } },
+    { id: "view-planet", name: "Little planet", view: { viewPitch: -90, viewRoll: 0, viewFov: 260, viewProjection: "planet" } },
+  ].map((p) => ({ ...p, group: "View", kind: "view" }));
+  /* TSG: 360 camera moves, relative to where the camera looks (yaw keys at most 90° apart: they turn the short way round) */
+  const MOVES_360 = [
+    { id: "whip-180", name: "Whip 180° right", anchor: "at", length: 0.5, keys: { viewYaw: [k(0, 0), k(0.25, 90, "ease-in"), k(0.5, 180, "ease-out")] } },
+    { id: "whip-180-left", name: "Whip 180° left", anchor: "at", length: 0.5, keys: { viewYaw: [k(0, 0), k(0.25, -90, "ease-in"), k(0.5, -180, "ease-out")] } },
+    { id: "slow-orbit", name: "Slow orbit", anchor: "whole", keys: { viewYaw: [k(0, 0), k(0.25, 90, "linear"), k(0.5, 180, "linear"), k(0.75, 270, "linear"), k(1, 360, "linear")] } },
+  ].map((p) => ({ ...p, group: "360" }));
+  const PRESETS = [...IN, ...OUT, ...AT, ...LOOP, ...MOVES_360, ...VIEW];
 
   /** A preset, validated. strict: throw on bad input (agent / saved file). */
   function normalizePreset(p, strict = false) {
@@ -120,6 +142,20 @@
     const name = typeof p.name === "string" && p.name.trim() ? p.name.trim().slice(0, 60) : null;
     const id = slug(p.id || name);
     if (!id) return bad("a preset needs a name");
+    if (p.kind === "view" || isObj(p.view)) {   // TSG: a 360 view, absolute values
+      const view = {};
+      for (const [key, v] of Object.entries(isObj(p.view) ? p.view : {})) {
+        if (key === "viewProjection") {
+          if (v !== "flat" && v !== "planet") return bad(`preset ${id}: viewProjection is flat | planet`);
+          view[key] = v; continue;
+        }
+        if (!VIEW_KEYS.includes(key) || !isNum(v)) return bad(`preset ${id}: a view sets ${VIEW_KEYS.join(", ")} (degrees) and viewProjection`);
+        view[key] = r4(v);
+      }
+      if (!Object.keys(view).length) return bad(`preset ${id}: a view preset needs view:{viewYaw?, viewPitch?, viewRoll?, viewFov?, viewProjection?}`);
+      const vgroup = typeof p.group === "string" && p.group.trim() ? p.group.trim().slice(0, 30) : "View";
+      return { id, name: name || id, group: vgroup, kind: "view", view };
+    }
     const anchor = p.anchor || "in";
     if (!ANCHORS.includes(anchor)) return bad(`preset ${id}: anchor is ${ANCHORS.join(" | ")}`);
     const length = anchor === "whole" ? 1 : p.length;
@@ -170,6 +206,7 @@
   /** Put preset `p` on clip `c` (mutates it). opts.length stretches it, opts.at (clip time) places an emphasis.
    *  Keys already in the window it covers are replaced; the rest stay. Returns the channels it keyed. */
   function applyPreset(c, p, opts = {}) {
+    if (isViewPreset(p)) throw new Error(`${p.name} is a 360 view: it is set like the camera controls (setView360), not keyed as an animation`);
     const D = c.duration;
     if (!(D > 0)) throw new Error("the clip has no length");
     let w0 = 0, w1 = D, keys;
@@ -565,11 +602,11 @@
   }
 
   /** One line per preset / template, for docs and agent errors. */
-  const presetLine = (p) => `${p.id} (${p.group.toLowerCase()}${p.length ? `, ${p.length}s` : ""})`;
+  const presetLine = (p) => `${p.id} (${p.group.toLowerCase()}${p.length ? `, ${p.length}s` : ""}${isViewPreset(p) ? ", a 360 view" : moves360(p) ? ", 360 clips" : ""})`;
   const templateLine = (t) => `${t.id} ${t.width}x${t.height} ${t.duration}s [${t.fields.map((f) => f.key).join(", ")}]`;
 
   return {
-    PRESETS, TEMPLATES, CHANNELS, MULTIPLY, EASES, ANCHORS, FIELD_TYPES,
+    PRESETS, TEMPLATES, CHANNELS, MULTIPLY, EASES, ANCHORS, FIELD_TYPES, VIEW_KEYS, isViewPreset, moves360,
     slug, normalizePreset, findPreset, channelAt, applyPreset, presetFromClip, presetLine,
     normalizeTemplate, findTemplate, resolveTarget, setField, fieldValue, retime, instantiate, templateFromComp, templateLine, asSaved,
   };
