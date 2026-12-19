@@ -20,7 +20,7 @@
      buffer and a fence), a frame or two late — never a stall in the frame loop.
 
      lensParams(params53, scale) · rigMatrices(calib) · cameraMatrix(rig, k, view) · projectLens(lens, d)
-     createLensRenderer({ rig, width, height, canvas? }) → { measure(frameA, frameB), draw(k, view, {settle?}), gain, canvas, dispose() }
+     createLensRenderer({ rig, width, height, canvas? }) → { measure(frameA, frameB), draw(k, view, {settle?}), gain, resetGain(), canvas, dispose() }
        measure() uploads frame k's two lens frames (VideoFrame, canvas, image…) and measures their brightness;
        draw() then renders them through view {yaw, pitch, roll, fov, projection}.
    Pure parts run in Node (tests); the renderer needs a browser with WebGL2. */
@@ -241,7 +241,9 @@ void main() {
       const lose = gl.getExtension("WEBGL_lose_context");
       if (lose) lose.loseContext();
     }
-    return { draw, measure, dispose, canvas: cv, get gain() { return gain; }, points: N, gl };
+    /** Start the brightness average over (a new stretch of the recording: render.py starts each part afresh). */
+    function resetGain() { collect(true); gain = null; }
+    return { draw, measure, dispose, resetGain, canvas: cv, get gain() { return gain; }, points: N, gl };
   }
 
   return { SIZE, SENSOR, THETA_MAX, lensParams, projectLens, rigMatrices, cameraMatrix, gainPoints, rodrigues, createLensRenderer };

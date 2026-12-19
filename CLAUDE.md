@@ -2460,8 +2460,34 @@ one panorama per recording (1920×960, horizon levelled, with sound) and its sid
 puts them in `media/x3/` and registers them with `spherical`. Any other
 equirect file works too: set `spherical` on it with `updateMedia`.
 
-**Final quality.** The preview works from the light panorama. For the delivered file,
-`x3-bake.js` renders 360 clips straight from the camera's raw lens files named by the
+**Final quality on this computer.** The preview works from the light panorama. The
+Export dialog's **Render on: This computer** renders 360 clips from the camera's own
+lens files instead: the two 2880×2880 fisheye recordings the sidecar names
+(`GET /api/x3/raw?media=&lens=a|b`, byte ranges) and its rig — calibration and the
+camera's orientation on every frame (`GET /api/x3/rig?media=`). The tab decodes both
+lenses with WebCodecs and renders each frame through the clip's view on the graphics
+card (`x3-lens.js`, a WebGL2 port of the station's `render.py`: same lens model, seam
+and brightness match — checked against it at under 0.01° and SSIM 0.996). A clip shows
+the recording's frame a player shows at that moment, so the render matches the preview
+frame for frame. Only what the render needs is fetched, once: the dialog says how much
+that is and how much is already here, **Render** fetches the rest first (with its own
+progress), and **Cache now**, **Cache whole recording**, **Cache folder…** and **Clear
+cache** manage it. The files are kept in a folder the user picks (File System Access;
+`x3-cache.js`, 4 MB pieces with an index, resumable), or in the browser's own storage
+when it has three times the room. The chosen engine then renders: WebCodecs encodes
+H.264 on the graphics card at the Bitrate shown (Auto = the delivery preset's rate, else
+about 0.4 bit per pixel and frame — 25 Mb/s for 1080×1920 at 30 fps); the result says
+which encoder ran, the GPU, the bitrate asked and written, and the speed, and when the
+cache is a folder a copy of the file goes to its `renders/`. It needs a secure page
+(http://localhost or https) for WebCodecs, WebGL2 and somewhere to keep files; when one
+is missing the dialog says which and offers **Render on server instead**. A clip at
+another speed than 1, or inside a composition, renders from its panorama.
+
+**Render on: Server** hands the export to a browser on the server (as `fablecut_export`
+with `where:"headless"`), encoded by its ffmpeg; the tab may close meanwhile. 360 clips
+render there from their panorama for now.
+
+**Station bake.** `x3-bake.js` renders 360 clips straight from the camera's raw lens files named by the
 sidecar, through the station's `render.py`, with the clip's camera evaluated on every
 frame by the same code (`view360.js`):
 `node x3-bake.js --out exports/ride.mp4 [--size 1080x1920] [--jobs 8]` (on the station,

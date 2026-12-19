@@ -4926,3 +4926,19 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 .clipwin .cw-target { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid #ffd166; border-radius: 50%; box-shadow: 0 0 0 2px rgba(0, 0, 0, .5); pointer-events: none; }
 .clipwin .cw-trk-status { min-height: 1.3em; color: var(--text); }
 .clipwin .cw-state { flex: 0 0 auto; margin: 4px 10px 0; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* TSG: Export → Render on (this computer / server), the 360 lens-file cache, the compact progress pill */
+.export-where { display: flex; gap: 14px; flex-wrap: wrap; margin: 2px 0 2px; }
+.export-where label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.export-x3 { margin-top: 4px; padding: 8px 10px; border: 1px solid var(--border, #333); border-radius: 6px; background: rgba(255, 255, 255, 0.03); }
+.export-x3 .export-profile-note { margin: 0 0 6px; }
+.export-x3-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.export-x3 .progress { margin-top: 8px; }
+.export-x3 .warn { color: #ffd166; }
+.render-pill {
+  position: fixed; right: 14px; bottom: 14px; z-index: 2600; max-width: 46vw;
+  padding: 6px 12px; border-radius: 999px; background: rgba(20, 20, 24, 0.92); color: #fff;
+  font: 12px/1.3 system-ui, sans-serif; border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.render-pill.warn { border-color: #ffd166; color: #ffd166; }
