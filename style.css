@@ -4887,7 +4887,7 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 
 /* TSG: the clip window (app.js openSlipPreview) — Moment / Camera / Track */
 .clipwin {
-  position: fixed; z-index: 9998; display: flex; flex-direction: column;
+  position: fixed; z-index: 9998; display: flex; flex-direction: column; container-type: inline-size;
   min-width: 260px; min-height: 300px; overflow: hidden;
   background: var(--panel); color: var(--text); font-size: 12px;
   border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 36px rgba(0, 0, 0, .6);
@@ -4900,7 +4900,7 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 .clipwin .cw-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
 .clipwin .cw-modes .btn { cursor: pointer; }
 .clipwin .cw-modes .btn:disabled { opacity: .45; cursor: default; }
-.clipwin .cw-view { position: relative; flex: 1 1 auto; min-height: 140px; background: #000; cursor: grab; }
+.clipwin .cw-view { position: relative; flex: 1 0 58%; min-height: 140px; background: #000; cursor: grab; }   /* the picture: at least 58 % of the window */
 .clipwin .cw-view:active { cursor: grabbing; }
 .clipwin .cw-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .clipwin .cw-frame { position: absolute; border: 2px solid #ffd166; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); pointer-events: none; }
@@ -4910,14 +4910,24 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 .clipwin .cw-keys { position: absolute; inset: 0; pointer-events: none; }
 .clipwin .cw-key { position: absolute; top: 4px; width: 7px; height: 7px; margin-left: -3.5px; background: #ffd166; transform: rotate(45deg); }
 .clipwin .cw-ph { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #ff5a5a; pointer-events: none; }
-.clipwin .cw-body { flex: 0 1 auto; max-height: 55%; overflow: auto; padding: 8px 10px 10px; }
+.clipwin .cw-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 6px 10px 8px; }
+.clipwin .cw-body .insp-row { margin-bottom: 3px; gap: 6px; }
 .clipwin .cw-body .insp-row label { flex: 0 0 82px; }
+.clipwin .cw-rows { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 16px; }
+@container (min-width: 600px) {   /* a wide window: the values in two columns */
+  .clipwin .cw-rows { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .clipwin .cw-rows .insp-row label { flex-basis: 58px; }
+  .clipwin .cw-rows .insp-row input[type=number] { flex-basis: 64px; width: 64px; }
+}
+.clipwin .cw-body .insp-note { margin: 4px 0 0; }
+.clipwin .cw-mapbox { margin: 4px 0 2px; }
+.clipwin .cw-mapbox summary { cursor: pointer; color: var(--dim); font-size: 11px; }
 .clipwin .cw-body .insp-row input[type=range] { flex: 1 1 auto; min-width: 60px; }
 .clipwin .cw-body .insp-row input[type=number] { flex: 0 0 76px; width: 76px; }
 .clipwin .cw-kf-gap { flex: 0 0 22px; }
 .clipwin .cw-tools { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .clipwin .btn.tiny.on { border-color: var(--accent); color: #fff; background: color-mix(in srgb, var(--accent) 35%, var(--panel-2)); }
-.clipwin .cw-map { display: block; width: 100%; aspect-ratio: 2 / 1; margin: 6px 0 4px; border-radius: 6px; background: #111; cursor: crosshair; }
+.clipwin .cw-map { display: block; width: 100%; max-width: 260px; aspect-ratio: 2 / 1; margin: 4px 0 2px; border-radius: 6px; background: #111; cursor: crosshair; }
 .clipwin .cw-resize {
   position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 55%, var(--dim) 55%, var(--dim) 62%, transparent 62%, transparent 75%, var(--dim) 75%, var(--dim) 82%, transparent 82%);

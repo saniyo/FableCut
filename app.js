@@ -6639,7 +6639,7 @@ function startClipGesture(e, c, mode, collapseOnClick) {
 let slipPop = null;
 const CW_PREFS = "fc.clipwin";
 const cwPrefs = (() => { try { return JSON.parse(localStorage.getItem(CW_PREFS) || "{}") || {}; } catch { return {}; } })();
-if (cwPrefs.v !== 2) { for (const k of ["x", "y", "w", "h"]) delete cwPrefs[k]; cwPrefs.v = 2; }   // the first windows were too small: start over at the new size
+if (cwPrefs.v !== 3) { for (const k of ["x", "y", "w", "h"]) delete cwPrefs[k]; cwPrefs.v = 3; }   // a new default place (the monitor): start over there once
 function cwSavePrefs() { try { localStorage.setItem(CW_PREFS, JSON.stringify(cwPrefs)); } catch { } }
 function closeSlipPreview() {
   if (!slipPop) return;
@@ -6688,12 +6688,15 @@ function openSlipPreview(c0, clientX) {
   const ctx = cv.getContext("2d");
   const video = document.createElement("video");     // Moment plays the clip's window on its own
   video.muted = true; video.playsInline = true; video.preload = "auto"; video.src = mediaPlaySrc(m);
-  // place and size: as last time (kept on screen), else over the clip
+  // place and size: as last time (kept on screen), else over the program monitor — never over the timeline
   const vwH = window.innerHeight, vwW = window.innerWidth;
-  // a big picture by default: about 37 % of the screen's width, most of its height
-  const W0 = clamp(+cwPrefs.w || Math.round(vwW * 0.37), 300, vwW - 16), H0 = clamp(+cwPrefs.h || Math.round(vwH * 0.86), 360, vwH - 16);
+  const mr = document.getElementById("monitorPanel")?.getBoundingClientRect();
+  const inMon = mr && mr.width > 240 && mr.height > 200;
+  const W0 = clamp(+cwPrefs.w || (inMon ? Math.round(mr.width - 12) : Math.round(vwW * 0.37)), 300, vwW - 16);
+  const H0 = clamp(+cwPrefs.h || (inMon ? Math.round(mr.height - 12) : Math.round(vwH * 0.6)), 360, vwH - 16);
   Object.assign(el.style, { width: W0 + "px", height: H0 + "px" });
-  const X0 = cwPrefs.x != null ? +cwPrefs.x : r0.left + r0.width / 2 - W0 / 2, Y0 = cwPrefs.y != null ? +cwPrefs.y : r0.top - H0 - 10;
+  const X0 = cwPrefs.x != null ? +cwPrefs.x : inMon ? mr.left + 6 : r0.left + r0.width / 2 - W0 / 2;
+  const Y0 = cwPrefs.y != null ? +cwPrefs.y : inMon ? mr.top + 6 : r0.top - H0 - 10;
   el.style.left = clamp(X0, 6, vwW - W0 - 6) + "px";
   el.style.top = clamp(Y0, 6, vwH - H0 - 6) + "px";
 
@@ -6779,18 +6782,18 @@ function openSlipPreview(c0, clientX) {
     let h = "";
     if (mode === "moment") {
       h += `<div class="cw-tools">${btn('data-cwact="play"', "⏯ Play", "Play / pause the clip's window (Space)")}${btn('data-cwact="prev"', "◀ Frame", "One frame earlier (←)")}${btn('data-cwact="next"', "Frame ▶", "One frame later (→)")}</div>`
-        + rowHtml("in") + rowHtml("speed")
+        + `<div class="cw-rows">${rowHtml("in") + rowHtml("speed")}</div>`
         + `<div class="insp-note">Drag across the picture or the strip to pick the moment · Shift-wheel: speed. The clip keeps its place and length on the timeline.</div>`;
     } else if (mode === "track") {
       h += `<div class="insp-note">Click the subject in the picture — or drag a box round it. It is followed from the playhead to both ends of the clip, and the ${is360 ? "camera turns" : "frame moves"} to keep it in view.</div>`
-        + rowHtml("tRegion") + rowHtml("tSmooth")
+        + `<div class="cw-rows">${rowHtml("tRegion") + rowHtml("tSmooth")}</div>`
         + `<div class="insp-row"><label>Method</label><span class="insp-ctrls">${btn('data-cwmethod="colour"', "Colour", "Follows the subject's colours — people, clothes, cars: things that bend and turn")}${btn('data-cwmethod="detail"', "Detail", "Matches a rigid patch — a logo, text, a corner")}</span></div>`
         + `<div class="insp-row"><label>Hold it</label><span class="insp-ctrls">${btn('data-cwhold="here"', "Where it is", "Keep the subject where it is in the frame now")}${btn('data-cwhold="centre"', "In the centre", "Put the subject in the middle of the frame")}</span></div>`
         + `<div class="cw-tools">${btn('data-cwact="tcancel"', "Cancel", "Stop following — nothing is applied")}${btn('data-cwact="tclear"', is360 ? "Clear yaw / pitch keys" : "Clear X / Y keys", "Remove the keys on these values (the frame stays as it is at the playhead)")}</div>`
         + roomNoteHtml()
         + `<div class="insp-note cw-trk-status"></div>`;
     } else if (mode === "camera") {
-      h += camKeys().map(rowHtml).join("");
+      h += `<div class="cw-rows">${camKeys().map(rowHtml).join("")}</div>`;   // two columns when the window is wide
       if (is360) {
         h += `<div class="insp-row"><label>Projection</label><span class="insp-ctrls">${btn('data-cwproj="flat"', "Flat", "An ordinary camera")}${btn('data-cwproj="planet"', "Little planet", "Stereographic: straight down with a wide angle")}</span></div>`
           + `<div class="insp-row"><label>Views</label><span class="insp-ctrls" style="flex-wrap:wrap">${Object.entries(View360.PRESETS).map(([pid, pr]) => btn(`data-cwpreset="${pid}"`, pr.label, `Set the camera: ${pr.label.toLowerCase()}`)).join("")}${btn('data-cwpreset="reset"', "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span></div>`;
@@ -6798,7 +6801,7 @@ function openSlipPreview(c0, clientX) {
         h += `<div class="insp-row"><label>Frame</label><span class="insp-ctrls">${btn('data-cwfit="cover"', "Fill", "Fill the project frame (cover), centred, scale 1")}${btn('data-cwfit="contain"', "Fit", "Show the whole picture (contain), centred, scale 1")}${btn('data-cwfit="reset"', "Reset", "Position 0, scale 1")}</span></div>`;
       }
       h += `<div class="cw-tools">${btn('data-cwact="kprev"', "◀◆", "Previous keyframe")}${btn('data-cwact="kall"', "◆ Key all", "Key every value above at the playhead")}${btn('data-cwact="knext"', "◆▶", "Next keyframe")}${btn('data-cwact="fprev"', "◀ Frame", "One frame earlier (←)")}${btn('data-cwact="fnext"', "Frame ▶", "One frame later (→)")}</div>`;
-      if (is360) h += `<canvas class="cw-map" width="360" height="180" title="The whole sphere; the yellow outline is the frame. Click to aim the camera there."></canvas>`;
+      if (is360) h += `<details class="cw-mapbox"${cwPrefs.mapOpen === false ? "" : " open"}><summary>Sphere map</summary><canvas class="cw-map" width="360" height="180" title="The whole sphere; the yellow outline is the frame. Click to aim the camera there."></canvas></details>`;
       h += `<div class="insp-note">${is360 ? "Drag to look around · Shift-drag: roll · wheel: field of view · double-click: reset." : "Drag to move the frame · wheel: scale · double-click: reset."} The strip moves the playhead; a keyed value keys at the playhead.</div>`;
     }
     body.innerHTML = h;
@@ -7095,6 +7098,10 @@ function openSlipPreview(c0, clientX) {
     else for (const [k, v] of [["x", 0], ["y", 0], ["scale", 1]]) setAnimProp(C(), k, v);
     afterEdit(); syncRows(true);
   });
+  // the sphere map folds away (remembered)
+  body.addEventListener("toggle", (e) => {
+    if (e.target.classList && e.target.classList.contains("cw-mapbox")) { cwPrefs.mapOpen = e.target.open; cwSavePrefs(); }
+  }, true);
   // the sphere map: click to aim
   body.addEventListener("click", (e) => {
     const mp = e.target.closest(".cw-map");
