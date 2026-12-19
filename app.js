@@ -18689,10 +18689,15 @@ function x3Impossible() {
   if (typeof self.showDirectoryPicker !== "function" && !(navigator.storage && navigator.storage.getDirectory)) return "this browser can't keep files (no File System Access, no private file system)";
   return "";
 }
-/** The 360 clips this export shows (main timeline), with the recording frames each needs; and those that can't. */
+/** The size a clip is drawn at: the canvas, or the composition it is inside (TSG: a 360 clip renders at that size). */
+function x3SizeOf(c) {
+  const inst = c && c._comp ? anyClip(c._comp) : null, comp = inst && getComp(inst.compId);
+  return comp ? [comp.width | 0 || project.width, comp.height | 0 || project.height] : [project.width, project.height];
+}
+/** The 360 clips this export shows (inside compositions too), with the recording frames each needs; and those that can't. */
 async function export360Items() {
   const { start, frames } = exportRange(), fps = projectFps(), items = [], skipped = [];
-  for (const c of project.clips) {
+  for (const c of mediaClips()) {
     if (c.kind !== "video" || !clipRenders(c)) continue;
     const m = getMedia(c.mediaId);
     if (!m || !View360.isSpherical(m)) continue;
@@ -18706,18 +18711,19 @@ async function export360Items() {
     for (let f = 0; f < frames; f++) {
       const t = start + f / fps;
       if (!activeAt(c, t)) continue;
-      const k = X3Local.sourceFrame(c, t, sf, n);
+      const k = X3Local.sourceFrame(c, t, sf, n, mediaTimeAt);
       if (k < first) first = k;
       if (k > last) last = k;
     }
-    if (last >= 0) items.push({ clip: c, media: m, first, last });
+    const [width, height] = x3SizeOf(c);
+    if (last >= 0) items.push({ clip: c, media: m, first, last, width, height });
   }
   return { items, skipped };
 }
 /** The frames of the 360 clips on screen at t, from their lens files (export only). */
 async function prepareX3Frame(t) {
   const s = runtime.x3Local, list = [];
-  for (const c of project.clips) if (s.covers(c.id) && clipRenders(c) && activeAt(c, t)) list.push({ id: c.id, clip: c, view: View360.viewOf(evalProps(c, t)) });
+  for (const c of mediaClips()) if (s.covers(c.id) && clipRenders(c) && activeAt(c, t)) list.push({ id: c.id, clip: c, view: View360.viewOf(evalProps(c, t)) });
   await s.prepareAt(t, list);
 }
 /** An export job's 360 clips rendered from their lens files on the server (x3-bake / render.py), one bake per clip:
@@ -18736,12 +18742,14 @@ async function x3BakeForExport(jobId) {
     for (let f = 0; f < frames; f++) {
       const t = start + f / fps;
       if (!activeAt(it.clip, t)) continue;
-      const j = X3Local.sourceFrame(it.clip, t, sf, n) - it.first;
+      const j = X3Local.sourceFrame(it.clip, t, sf, n, mediaTimeAt) - it.first;
       if (!views[j]) views[j] = View360.viewAt(it.clip, t - it.clip.start);
     }
-    for (let j = 0; j < views.length; j++) if (!views[j]) views[j] = View360.viewAt(it.clip, (it.first + j) / sf - (+it.clip.in || 0) );
+    // a faster clip skips recording frames: they are rendered (render.py reads on in order) but never shown — any view does
+    for (let j = 0, last = null; j < views.length; j++) { if (views[j]) last = views[j]; else views[j] = last; }
+    for (let j = views.length - 1, next = null; j >= 0; j--) { if (views[j]) next = views[j]; else views[j] = next; }
     plans.push({ it, sf, n, body: { media: it.media.id, first: it.first, count: views.length, projection: views[0].projection,
-      views: views.map((v) => [v.yaw, v.pitch, v.roll, v.fov]), size: `${project.width}x${project.height}` } });
+      views: views.map((v) => [v.yaw, v.pitch, v.roll, v.fov]), size: `${it.width || project.width}x${it.height || project.height}` } });
   }
   const total = plans.reduce((a, p) => a + p.body.count, 0);
   const stage = `360 clips from their lens files (${plans.length} clip${plans.length === 1 ? "" : "s"}, ${total} frames)`;
@@ -18812,7 +18820,7 @@ async function x3LocalForJob(jobId) {
   let session = null;
   const ac = new AbortController();
   try {
-    session = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    session = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf, mediaTime: mediaTimeAt });
     const store = await x3JobStore(session.need.bytes);
     await session.attach(store);
     renderCancelled = false;
@@ -18904,7 +18912,7 @@ async function renderHere(run, { engine } = {}) {
   els.exportTitle.textContent = "Getting the 360 lens files ready…";
   els.exportNote.textContent = "360 clips render from the camera's own lens files: what this render needs is fetched onto this computer first.";
   try {
-    session = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    session = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf, mediaTime: mediaTimeAt });
     const store = await x3OpenStore(session.need.bytes);
     await session.attach(store);
     if (session.need.missing) {
@@ -19045,7 +19053,7 @@ async function syncExportWhere({ initial = false } = {}) {
   if (fb) { fb.textContent = choose ? "Choose a cache folder (recommended)" : "Cache folder…"; fb.classList.toggle("primary", choose); }
   bb?.classList.toggle("hidden", !choose);
   try {
-    const s = await X3Local.open({ store, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    const s = await X3Local.open({ store, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf, mediaTime: mediaTimeAt });
     if (gen !== x3Ui.gen) { s.close(); return; }
     const need = s.need, recs = need.recordings.length, k = found.items.length;
     x3note.textContent = `${k === 1 ? "1 clip" : k + " clips"} from ${recs === 1 ? "1 recording" : recs + " recordings"}: ${mbText(need.bytes)} of lens files for this render, ` +
@@ -19066,7 +19074,7 @@ async function x3CacheButton(btn, whole) {
   try {
     const found = await export360Items();
     if (!found.items.length) throw new Error("no 360 clips with lens files in the export range");
-    const s = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf });
+    const s = await X3Local.open({ store: null, items: found.items, width: project.width, height: project.height, rigOf: x3RigOf, mediaTime: mediaTimeAt });
     await s.attach(await x3OpenStore(s.need.bytes));
     bar.classList.remove("hidden"); fill.style.width = "0%";
     const onProgress = (p) => {
@@ -19911,7 +19919,7 @@ async function exportDecodeFrame(c, t) {
   if (!src) return false;
   try {
     // a bake's frame j is the recording's frame first + j (x3-bake): the middle of frame j's time picks it
-    const frame = await src.frameAt(bk ? (X3Local.sourceFrame(c, t, bk.fps, bk.frames) - bk.first + 0.5) / bk.fps : mediaTimeAt(c, t));
+    const frame = await src.frameAt(bk ? (X3Local.sourceFrame(c, t, bk.fps, bk.frames, mediaTimeAt) - bk.first + 0.5) / bk.fps : mediaTimeAt(c, t));
     if (runtime.exportDecode !== d) return false;   // ended meanwhile; its end closed this source
     runtime.exportFrames.set(c.id, frame);
     return true;

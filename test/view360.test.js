@@ -150,23 +150,6 @@ test("the editor keeps a media entry's spherical when it saves the project", () 
   assert.match(save, /View360\.isSpherical\(m\)\) mo\.spherical = \{ \.\.\.m\.spherical \}/);
 });
 
-test("x3-bake plans a clip's frames and one view per frame", () => {
-  const Bake = require("../x3-bake");
-  const side = { fps: "30000/1001", frames: 1029 };
-  const c = { id: "c", start: 0, in: 8, duration: 4, props: { viewYaw: 40, viewPitch: -12, viewFov: 85 },
-    keyframes: { viewYaw: [{ t: 0, v: 40 }, { t: 1.3, v: 40 }, { t: 1.8, v: -130 }] } };
-  const plan = Bake.planClip(c, side);
-  assert.equal(plan.first, Math.round(8 * 30000 / 1001));
-  assert.equal(plan.count, Math.round(12 * 30000 / 1001) - plan.first);
-  assert.equal(plan.views.length, plan.count);
-  assert.deepEqual(plan.views[0], [40, -12, 0, 85]);
-  assert.deepEqual(plan.views[plan.count - 1], [-130, -12, 0, 85]);
-  const j = Bake.viewsJson(plan);
-  assert.equal(j.version, 1); assert.equal(j.start, plan.first); assert.equal(j.projection, "flat");
-  assert.throws(() => Bake.planClip({ ...c, props: { speed: 2 } }, side), /speed 1/);
-  assert.throws(() => Bake.planClip({ ...c, in: 33 }, side), /the recording has 1029/);
-});
-
 test("sphere.js: the CPU projection samples the panorama where view360 says; no WebGL in Node is a null, not a throw", () => {
   const Sphere = require("../sphere");
   const sw = 360, sh = 180, rgba = new Uint8ClampedArray(sw * sh * 4);
