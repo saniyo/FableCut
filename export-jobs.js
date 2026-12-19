@@ -43,7 +43,8 @@ function findBrowser(env = process.env) {
   return candidates.find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || null;
 }
 
-/** opts: {url(id) → page to open headless, broadcast(event, data), editors() → open tab count,
+/** opts: {url(id) → page to open headless, broadcast(event, data), editors() → open tab count (on the current build),
+ *  staleEditors() → open tabs of an older build (they take no jobs),
  *  keepProfile(kind) → a browser profile dir that outlives the job (a model cache), or null for a throwaway one} */
 function createExportJobs(opts) {
   const jobs = new Map();
@@ -120,10 +121,12 @@ function createExportJobs(opts) {
       if (range != null && range !== "entire" && range !== "in-out") throw Object.assign(new Error("range must be \"entire\" or \"in-out\""), { code: 400 });
       const busy = [...jobs.values()].find((j) => !isEnded(j));
       if (busy) throw Object.assign(new Error(`${busy.kind === "scopes" ? "scope reading" : busy.kind === "track" ? "tracking job" : busy.kind === "transcribe" ? "transcription" : "export"} ${busy.id} is still ${busy.status} — wait for it, or cancel it`), { code: 409 });
-      const tabs = opts.editors();
-      if (where === "tab" && !tabs) throw Object.assign(new Error("no editor tab is open — open the editor, or use where:\"headless\""), { code: 409 });
+      const tabs = opts.editors(), stale = opts.staleEditors ? opts.staleEditors() : 0;
+      // TSG: only tabs on the current build take jobs — say so when the only open ones are older
+      const outOfDate = `the open editor tab${stale > 1 ? "s are" : " is"} out of date (the editor was updated after ${stale > 1 ? "they were" : "it was"} loaded) — reload ${stale > 1 ? "them" : "it"}, then ask again`;
+      if (where === "tab" && !tabs) throw Object.assign(new Error(stale ? outOfDate : "no editor tab is open — open the editor, or use where:\"headless\""), { code: 409 });
       // TSG: 360 clips from their lens files on the tab's own GPU — a tab on the user's computer, never the headless one here
-      if (local360 === true && kind === "export" && (where === "headless" || !tabs)) throw Object.assign(new Error("local360 renders in the open editor tab on the user's computer — open the editor there (where:\"tab\"), or leave local360 out and the server renders the 360 clips"), { code: 409 });
+      if (local360 === true && kind === "export" && (where === "headless" || !tabs)) throw Object.assign(new Error(!tabs && stale && where !== "headless" ? outOfDate : "local360 renders in the open editor tab on the user's computer — open the editor there (where:\"tab\"), or leave local360 out and the server renders the 360 clips"), { code: 409 });
       const now = Date.now();
       const j = {
         id: "x_" + Math.random().toString(36).slice(2, 10), kind, status: "pending", progress: 0,

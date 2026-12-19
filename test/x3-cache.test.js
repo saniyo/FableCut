@@ -28,3 +28,46 @@ test("a clip's bytes: from the sync sample at or before its first frame (less wa
   assert.equal(r2.k0, 0);
   assert.equal(C.clipByteRanges(movie, 63, 63, 0).k0, 48);
 });
+
+/** An in-memory directory handle — the File System Access calls the store makes. */
+function memDir() {
+  const dirs = new Map(), files = new Map();
+  const fileHandle = (name) => ({
+    kind: "file", name,
+    async getFile() { const b = files.get(name); if (!b) throw new Error("NotFoundError"); return { async text() { return Buffer.from(b).toString("utf8"); }, async arrayBuffer() { return b.slice().buffer; }, slice: (a, e) => ({ async arrayBuffer() { return b.slice(a, e).buffer; } }) }; },
+    async createWritable() { const parts = []; return { async write(d) { parts.push(typeof d === "string" ? Buffer.from(d) : Buffer.from(d)); }, async close() { files.set(name, new Uint8Array(Buffer.concat(parts))); } }; },
+  });
+  return {
+    kind: "directory", files,
+    async getDirectoryHandle(n, o = {}) { if (!dirs.has(n)) { if (!o.create) throw new Error("NotFoundError"); dirs.set(n, memDir()); } return dirs.get(n); },
+    async getFileHandle(n, o = {}) { if (!files.has(n) && !o.create) throw new Error("NotFoundError"); return fileHandle(n); },
+    dirs,
+  };
+}
+
+test("a cached piece damaged on disk is caught on reading, and fetched again on request even though the index has it", async (t) => {
+  const P = C.PIECE, size = P + 1000, data = new Uint8Array(size).map((_, i) => i % 251);
+  const file = { name: "VID_20260101_120000_00_001.insv", size, mtime: 1 };
+  const realFetch = global.fetch;
+  let asked = 0;
+  global.fetch = async (url, o) => {
+    asked++;
+    const [a, b] = /bytes=(\d+)-(\d+)/.exec(o.headers.Range).slice(1).map(Number);
+    return new Response(data.slice(a, b + 1), { status: 206 });
+  };
+  t.after(() => { global.fetch = realFetch; });
+  const store = new C.Store(memDir(), "folder", "test");
+  await store.fetch(file, "/raw", [0, 1]);
+  assert.equal(asked, 2);
+  assert.deepEqual(Array.from((await store.readPiece(file, 1)).slice(0, 3)), [Array.from(data)[P], Array.from(data)[P + 1], Array.from(data)[P + 2]]);
+  // half of piece 0 lost on disk: reading it says so (and doesn't hand out short bytes)
+  const folder = await store.folder(file);
+  folder.files.set("c0.bin", folder.files.get("c0.bin").slice(0, P / 2));
+  await assert.rejects(store.readPiece(file, 0), (e) => e.code === "damaged" && e.piece === 0);
+  // without force the index says it is here, so nothing is fetched; with force it is fetched and reads whole again
+  await store.fetch(file, "/raw", [0]);
+  assert.equal(asked, 2);
+  await store.fetch(file, "/raw", [0], { force: true });
+  assert.equal(asked, 3);
+  assert.equal((await store.readPiece(file, 0)).length, P);
+});

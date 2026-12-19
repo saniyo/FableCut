@@ -10,12 +10,13 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { makeDataDir, readProject, seedProject, startServer, startMcp } = require("./helpers");
+const { ROOT } = require("./helpers");
 
 /* An open editor tab, as far as the server can tell: an SSE subscriber. */
 function fakeTab(t, base) {
   const tickets = [], waiters = [], events = [];
   let buf = "";
-  const req = http.get(base + "/api/events", (res) => {
+  const req = http.get(base + "/api/events?v=" + require("../build-id").compute(ROOT), (res) => {
     res.setEncoding("utf8");
     res.on("data", (chunk) => {
       buf += chunk;

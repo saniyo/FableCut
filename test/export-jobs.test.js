@@ -12,6 +12,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { makeDataDir, seedProject, startServer, startMcp } = require("./helpers");
+const { ROOT } = require("./helpers");
 
 let HAS_FFMPEG = false;
 try { HAS_FFMPEG = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0; } catch {}
@@ -22,7 +23,7 @@ function fakeTab(t, base) {
   const tickets = [];
   const waiters = [];
   let buf = "";
-  const req = http.get(base + "/api/events", (res) => {
+  const req = http.get(base + "/api/events?v=" + require("../build-id").compute(ROOT), (res) => {
     res.setEncoding("utf8");
     res.on("data", (chunk) => {
       buf += chunk;
@@ -169,4 +170,44 @@ test("local360 renders in the open tab only: refused headless or with no tab; it
   assert.equal(plain.status, 200, plain.body.error);
   assert.equal((await tab.next()).local360, false, "without it the server renders the 360 clips");
   await fetch(base + "/api/export/job/cancel?id=" + plain.body.id, { method: "POST" });
+});
+
+test("a tab of an older build takes no job and is told to reload; the request says why", { skip }, async (t) => {
+  const { base } = await boot(t);
+  const build = await fetch(base + "/api/build").then((r) => r.json());
+  assert.equal(build.build, require("../build-id").compute(ROOT));
+  assert.ok(build.files.includes("app.js") && build.files.includes("index.html"));
+  // a tab served before an update: its build is not the server's
+  const events = [];
+  const old = http.get(base + "/api/events?v=0ld0ld0ld0ld", (res) => { res.setEncoding("utf8"); res.on("data", (c) => events.push(c)); });
+  old.on("error", () => {});
+  t.after(() => old.destroy());
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(events.join("").includes(`event: build\ndata: ${build.build}`), "it hears the server's build and shows the reload banner");
+  const r = await post(base, "/api/export/request", { where: "tab" });
+  assert.equal(r.status, 409); assert.match(r.body.error, /out of date.*reload/);
+  assert.equal((await post(base, "/api/export/request", { where: "tab", local360: true })).status, 409);
+  const p = await fetch(base + "/api/presence").then((x) => x.json());
+  assert.deepEqual(p.sse, { build: build.build, current: 0, stale: 1 });
+  // a current tab takes it — and the old one never hears of it
+  const tab = fakeTab(t, base);
+  await tab.connected();
+  const ok = await post(base, "/api/export/request", { where: "tab" });
+  assert.equal(ok.status, 200, ok.body.error);
+  assert.equal((await tab.next()).id, ok.body.id);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(!events.join("").includes("event: export"), "the old tab got no job");
+  await fetch(base + "/api/export/job/cancel?id=" + ok.body.id, { method: "POST" });
+});
+
+test("index.html is served with its build: a meta tag and ?v= on every script and stylesheet", async (t) => {
+  const { base } = await boot(t);
+  const { build } = await fetch(base + "/api/build").then((r) => r.json());
+  const res = await fetch(base + "/");
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const html = await res.text();
+  assert.ok(html.includes(`<meta name="fablecut-build" content="${build}">`));
+  assert.ok(html.includes(`<script src="app.js?v=${build}">`));
+  assert.ok(html.includes(`style.css?v=${build}"`));
+  assert.ok(!/<script src="[\w.-]+\.js">/.test(html), "no script left unversioned");
 });

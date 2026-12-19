@@ -9,6 +9,7 @@ const http = require("node:http");
 const path = require("node:path");
 const C = require("../color.js");
 const { makeDataDir, readProject, seedProject, startServer, startMcp } = require("./helpers");
+const { ROOT } = require("./helpers");
 
 const near = (a, b, eps, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg}: expected ${b}, got ${a}`);
 
@@ -140,7 +141,7 @@ test("fablecut_scopes hands a scopes job to the tab and reports its measurement"
   let wake = null, buf = "";
   let opened;
   const open = new Promise((r) => { opened = r; });
-  const sse = http.get(base + "/api/events", (res) => {
+  const sse = http.get(base + "/api/events?v=" + require("../build-id").compute(ROOT), (res) => {
     opened();
     res.setEncoding("utf8");
     res.on("data", (chunk) => {

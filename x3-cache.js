@@ -158,9 +158,11 @@
       ix.moov = { bytes: box.length }; await this.saveIndex(file, ix);
       return box;
     }
-    /** Fetch the missing pieces (a few at a time), each written whole; onProgress({done, total, bytesPerSecond, eta}). */
-    async fetch(file, url, missing, { onProgress, signal, parallel = 3 } = {}) {
-      const ix = await this.index(file), dir = await this.folder(file), todo = missing.filter((i) => !ix.haveSet.has(i));
+    /** Fetch the missing pieces (a few at a time), each written whole; onProgress({done, total, bytesPerSecond, eta}).
+     *  force: fetch them even if the index has them (a piece found damaged on disk). */
+    async fetch(file, url, missing, { onProgress, signal, parallel = 3, force = false } = {}) {
+      const ix = await this.index(file), dir = await this.folder(file), todo = missing.filter((i) => force || !ix.haveSet.has(i));
+      if (force && this.lru) for (const i of todo) this.lru.delete(keyOf(file) + "/" + i);
       const total = todo.reduce((s, i) => s + Math.min(PIECE, file.size - i * PIECE), 0);
       let done = 0, next = 0, sinceSave = 0;
       const t0 = performance.now();
@@ -200,6 +202,9 @@
       const ix = await this.index(file);
       if (!ix.haveSet.has(i)) throw new Error(`${file.name}: bytes ${i * PIECE}… aren't cached`);
       const d = new Uint8Array(await (await (await (await this.folder(file)).getFileHandle(`c${i}.bin`)).getFile()).arrayBuffer());
+      // a piece is always whole: one of another length was damaged on disk (fetch it again: fetch(…, {force:true}))
+      const want = Math.min(PIECE, file.size - i * PIECE);
+      if (d.length !== want) throw Object.assign(new Error(`${file.name}: cached piece ${i} is ${d.length} bytes, not ${want} — damaged on disk`), { code: "damaged", piece: i });
       lru.set(key, d);
       while (lru.size > 6) lru.delete(lru.keys().next().value);
       return d;
