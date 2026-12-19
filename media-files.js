@@ -74,6 +74,11 @@ function createMediaFiles({ mediaDir }) {
     return { rel, abs };
   }
   const stat = (abs) => { try { return fs.statSync(abs); } catch { return null; } };
+  /** TSG: media/x3/ is the station's — ingest360.py writes the 360 recordings' panoramas and sidecars there, and the
+   *  server trusts a sidecar only from there (x3-rig.js): no request makes, moves, renames, trashes or restores in it. */
+  function notStations(rel) {
+    if (/^x3(\/|$)/i.test(rel)) throw new Error(`media/x3/ belongs to the station (its 360 recordings and their sidecars): FableCut doesn't change what is in it`);
+  }
   /** Every file under `abs` as paths relative to media/ (a file: itself). */
   function filesUnder(abs) {
     const st = stat(abs);
@@ -168,6 +173,7 @@ function createMediaFiles({ mediaDir }) {
     },
     mkdir(dir) {
       const { rel, abs } = resolve(dir);
+      notStations(rel);
       const st = stat(abs);
       if (st && !st.isDirectory()) throw new Error(`${JSON.stringify(rel)} is a file`);
       fs.mkdirSync(abs, { recursive: true });
@@ -182,6 +188,7 @@ function createMediaFiles({ mediaDir }) {
       const into = !exact && stat(b.abs)?.isDirectory();
       const destRel = into ? (b.rel ? b.rel + "/" : "") + path.basename(a.abs) : b.rel;
       const destAbs = into ? path.join(b.abs, path.basename(a.abs)) : b.abs;
+      notStations(a.rel); notStations(destRel);
       if (destAbs === a.abs) return { from: toSrc(a.rel), to: toSrc(a.rel), moved: [] };
       if (st.isDirectory() && (destAbs + path.sep).startsWith(a.abs + path.sep)) throw new Error(`can't move ${JSON.stringify(a.rel)} into itself`);
       if (stat(destAbs)) throw new Error(`${JSON.stringify(destRel)} already exists — pick another name`);
@@ -194,6 +201,7 @@ function createMediaFiles({ mediaDir }) {
     },
     trash(paths) {
       const list = (Array.isArray(paths) ? paths : [paths]).map((p) => resolve(p));
+      for (const r of list) notStations(r.rel);
       for (const r of list) if (!stat(r.abs)) throw new Error(`no file or folder ${JSON.stringify(r.rel)} in media/`);
       // one item inside another would be gone by the time its turn came
       for (const r of list) for (const o of list) {
@@ -252,6 +260,7 @@ function createMediaFiles({ mediaDir }) {
       const it = readItem(id);
       if (!it) throw new Error(`no trashed item ${JSON.stringify(id)} (list the trash first)`);
       const back = resolve(it.rel, { raw: true });
+      notStations(back.rel);
       if (stat(back.abs)) throw new Error(`${JSON.stringify(it.rel)} exists again — move it away first, then restore`);
       const src = path.join(trashDir, id, "files", path.basename(back.abs));
       if (!fs.existsSync(src)) throw new Error(`trashed item ${id} has no files left to restore`);

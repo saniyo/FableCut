@@ -56,7 +56,7 @@
     if (projection !== "equirect") throw new Error(`spherical.projection "${projection}" isn't supported (equirect)`);
     const out = { projection };
     if (s.sidecar != null) {
-      if (typeof s.sidecar !== "string" || !/^\/(media|library)\//.test(s.sidecar)) throw new Error("spherical.sidecar is a /media/… path (the recording's .x3.json)");
+      if (typeof s.sidecar !== "string" || !/^\/media\/x3\/[^/]+\.x3\.json$/.test(s.sidecar)) throw new Error("spherical.sidecar is /media/x3/<name>.x3.json (the station's ingest360.py writes it there)");
       out.sidecar = s.sidecar;
     }
     return out;

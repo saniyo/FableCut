@@ -1793,14 +1793,14 @@ const server = http.createServer(async (req, res) => {
   /* API (TSG): a 360 clip rendered from the camera's own lens files on this computer.
      GET /api/x3/raw?media=<id>&lens=a|b — the lens file's bytes (Range), named by the recording's sidecar;
      GET /api/x3/rig?media=<id> — calibration and orientation per frame. No path ever comes from the request:
-     the media id picks the sidecar, and the files it names must lie in FABLECUT_X3_ROOTS (x3-rig.js). */
+     the media id picks the sidecar, which must be the station's (media/x3/, where no request writes), and the
+     files it names must be X3 lens recordings / its calibration and orientation in FABLECUT_X3_ROOTS (x3-rig.js). */
   if ((p === "/api/x3/raw" || p === "/api/x3/rig") && req.method === "GET") {
     try {
       const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
       const id = url.searchParams.get("media") || "", m = (doc.media || []).find((x) => x.id === id);
       if (!m || !m.spherical || !m.spherical.sidecar) { sendJSON(res, 404, { error: `no 360 media ${JSON.stringify(id)} with a sidecar in the open project` }); return; }
-      const side = resolveSrc(m.spherical.sidecar);
-      if (!side) { sendJSON(res, 404, { error: "the recording's sidecar is missing" }); return; }
+      const side = X3Rig.sidecarFile(m.spherical.sidecar, MEDIA_DIR);   // only the station's, in media/x3/
       if (p === "/api/x3/rig") { sendJSON(res, 200, X3Rig.rig(side, X3_ROOTS())); return; }
       serveFile(req, res, X3Rig.rawFile(side, url.searchParams.get("lens"), X3_ROOTS()));
     } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: String(e.message || e) }); }
@@ -1823,10 +1823,9 @@ const server = http.createServer(async (req, res) => {
       const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
       const id = String(body.media || ""), m = (doc.media || []).find((x) => x.id === id);
       if (!m || !m.spherical || !m.spherical.sidecar) { sendJSON(res, 404, { error: `no 360 media ${JSON.stringify(id)} with a sidecar in the open project` }); return; }
-      const side = resolveSrc(m.spherical.sidecar);
-      if (!side) { sendJSON(res, 404, { error: "the recording's sidecar is missing" }); return; }
+      const side = X3Rig.sidecarFile(m.spherical.sidecar, MEDIA_DIR);   // only the station's, in media/x3/
       const sc = X3Rig.readSidecar(side), roots = X3_ROOTS();
-      const files = { a: X3Rig.rawFile(side, "a", roots), b: X3Rig.rawFile(side, "b", roots), calib: X3Rig.inside(sc.calib, roots), orient: X3Rig.inside(sc.orient, roots) };
+      const files = { a: X3Rig.rawFile(side, "a", roots), b: X3Rig.rawFile(side, "b", roots), calib: X3Rig.rigFile(sc.calib, ".json", roots), orient: X3Rig.rigFile(sc.orient, ".npz", roots) };
       sendJSON(res, 200, getX3Baker().request(files, X3Bake.checkBake(body, +sc.frames || Infinity)));
     } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: String(e.message || e) }); }
     return;

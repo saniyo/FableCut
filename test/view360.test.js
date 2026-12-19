@@ -95,7 +95,8 @@ test("fablecut_patch_project refuses views out of range or on the wrong clip", (
     [{ op: "updateClip", id: "t", set: { props: { viewYaw: 30 } } }, /view props go on video clips/],
     [{ op: "updateMedia", id: "mau", set: { spherical: { projection: "equirect" } } }, /spherical goes on video media/],
     [{ op: "updateMedia", id: "m360", set: { spherical: { projection: "cubemap" } } }, /isn't supported/],
-    [{ op: "updateMedia", id: "m360", set: { spherical: { sidecar: "../etc/passwd" } } }, /sidecar is a \/media\/… path/],
+    [{ op: "updateMedia", id: "m360", set: { spherical: { sidecar: "../etc/passwd" } } }, /sidecar is \/media\/x3\//],
+    [{ op: "updateMedia", id: "m360", set: { spherical: { sidecar: "/media/evil.x3.json" } } }, /sidecar is \/media\/x3\//],
   ];
   for (const [op, re] of bad) {
     const d = doc360();
