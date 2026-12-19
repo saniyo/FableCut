@@ -6817,7 +6817,10 @@ function openSlipPreview(c0, clientX) {
       h += `<div class="cw-rows">${camKeys().map(rowHtml).join("")}</div>`;   // two columns when the window is wide
       if (is360) {
         h += `<div class="insp-row"><label>Projection</label><span class="insp-ctrls">${btn('data-cwproj="flat"', "Flat", "An ordinary camera")}${btn('data-cwproj="planet"', "Little planet", "Stereographic: straight down with a wide angle")}</span></div>`
-          + `<div class="insp-row"><label>Views</label><span class="insp-ctrls" style="flex-wrap:wrap">${Object.entries(View360.PRESETS).map(([pid, pr]) => btn(`data-cwpreset="${pid}"`, pr.label, `Set the camera: ${pr.label.toLowerCase()}`)).join("")}${btn('data-cwpreset="reset"', "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span></div>`;
+          + (() => { const pb = view360PresetButtons(btn, "data-cwpreset", "data-cwmove");
+            return `<div class="insp-row"><label>Views</label><span class="insp-ctrls" style="flex-wrap:wrap">${pb.views}${btn('data-cwpreset="reset"', "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span></div>`
+              + `<div class="insp-row"><label>Moves</label><span class="insp-ctrls" style="flex-wrap:wrap">${pb.moves}</span></div>`
+              + `<div class="insp-row"><label>Save view</label><span class="insp-ctrls"><input type="text" data-cw-viewname maxlength="60" placeholder="Name" style="max-width:120px">${btn('data-cwact="saveview"', "Save", "Save where the camera looks at the playhead as a view (library/presets — every project, and agents by its name)")}</span></div>`; })();
       } else {
         h += `<div class="insp-row"><label>Frame</label><span class="insp-ctrls">${btn('data-cwfit="cover"', "Fill", "Fill the project frame (cover), centred, scale 1")}${btn('data-cwfit="contain"', "Fit", "Show the whole picture (contain), centred, scale 1")}${btn('data-cwfit="reset"', "Reset", "Position 0, scale 1")}</span></div>`;
       }
@@ -6961,10 +6964,25 @@ function openSlipPreview(c0, clientX) {
     if (b.dataset.cwreset) { const r = ROWS[b.dataset.cwreset]; if (!r.ui) pushUndo(); write(b.dataset.cwreset, r.def); if (!r.ui) afterEdit(); syncRows(true); return; }
     if (b.dataset.cwproj || b.dataset.cwpreset) {
       pushUndo();
+      const vp = b.dataset.cwpreset && b.dataset.cwpreset !== "reset" ? Tpl.findPreset(b.dataset.cwpreset, savedLib.presets) : null;
       const set = b.dataset.cwproj ? (b.dataset.cwproj === "planet" ? View360.PRESETS.planet.set : { viewProjection: "flat", viewPitch: 0, viewFov: 90 })
-        : b.dataset.cwpreset === "reset" ? { ...View360.DEFAULTS } : View360.PRESETS[b.dataset.cwpreset].set;
+        : b.dataset.cwpreset === "reset" ? { ...View360.DEFAULTS } : vp && vp.view;
+      if (!set) return;
       if (!setView360(c, set)) toast("Move the playhead over the clip to edit its keyframes");
       afterEdit(); syncRows(true); return;
+    }
+    if (b.dataset.cwmove) {   // TSG: a camera move (preset) from the playhead, or over the clip
+      const p = Tpl.findPreset(b.dataset.cwmove, savedLib.presets);
+      if (!p) return;
+      pushUndo(); applyView360Move(c, p); afterEdit(); syncRows(true); lastSig = "";
+      toast(`${p.name} on “${c.name || c.id}”`);
+      return;
+    }
+    if (act === "saveview") {
+      const name = (body.querySelector("[data-cw-viewname]")?.value || "").trim();
+      if (!name) { toast("Name the view first"); return; }
+      saveView360Preset(c, name).then((j) => { toast(`Saved the view “${j.name}” to ${j.file}`); renderBody(); }, (err) => toast("Couldn't save the view: " + err.message));
+      return;
     }
     if (b.dataset.cwfit) {
       pushUndo();
@@ -13845,9 +13863,10 @@ async function saveCompAsTemplate(comp) {
 /** Inspector rows (in Motion): put a preset on the selected clips, or save this clip's animation as one. */
 function presetRowsHtml(c, row) {
   const opts = (anchor, first) => {
-    const own = savedLib.presets.filter((p) => p.anchor === anchor);
+    const fits = (p) => p.anchor === anchor && !Tpl.isViewPreset(p) && (!Tpl.moves360(p) || is360Clip(c));   // TSG: camera moves on 360 clips only
+    const own = savedLib.presets.filter(fits);
     const list = (l) => l.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
-    return `<select data-preset="${anchor}"><option value="">${first}</option>${list(Tpl.PRESETS.filter((p) => p.anchor === anchor))}${own.length ? `<optgroup label="Saved">${list(own)}</optgroup>` : ""}</select>`;
+    return `<select data-preset="${anchor}"><option value="">${first}</option>${list(Tpl.PRESETS.filter(fits))}${own.length ? `<optgroup label="Saved">${list(own)}</optgroup>` : ""}</select>`;
   };
   return row("Presets", `<span class="insp-ctrls">${opts("in", "In…")}${opts("out", "Out…")}</span>`)
     + row("", `<span class="insp-ctrls">${opts("at", "At playhead…")}${opts("whole", "Loop…")}</span>`)
@@ -13860,7 +13879,7 @@ function bindPresetControls(c) {
     const p = Tpl.findPreset(s.value, savedLib.presets);
     s.value = "";
     if (!p) return;
-    const clips = selectedClips().filter(isVisualClip);
+    const clips = selectedClips().filter(isVisualClip).filter((x) => !Tpl.moves360(p) || is360Clip(x));   // TSG
     const targets = clips.length ? clips : [c];
     if (targets.some(isGroupLocked)) { toastLocked(); return; }
     pushUndo();
@@ -14370,14 +14389,60 @@ function view360SectionHtml(c, p, row) {
     ${rng("viewRoll", "Roll", -180, 180, 0.5, v.roll)}
     ${rng("viewFov", `<span title="Field of view: the frame's horizontal angle (°)">FOV</span>`, lo, hi, 1, v.fov)}
     ${row("Projection", `<span class="insp-ctrls">${btn('data-v360-proj="flat"', "Flat", "An ordinary camera", v.projection === "flat")}${btn('data-v360-proj="planet"', "Little planet", "Stereographic: straight down with a wide angle", v.projection === "planet")}</span>`)}
-    ${row("Views", `<span class="insp-ctrls" style="flex-wrap:wrap">${Object.entries(View360.PRESETS).map(([id, pr]) => btn(`data-v360-preset="${id}"`, pr.label, `Set the camera: ${pr.label.toLowerCase()} (keys at the playhead where the clip has keys)`)).join("")}${btn("data-v360-reset", "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span>`)}
+    ${(() => { const pb = view360PresetButtons(btn, "data-v360-preset", "data-v360-move");
+      return row("Views", `<span class="insp-ctrls" style="flex-wrap:wrap">${pb.views}${btn("data-v360-reset", "Reset", "Yaw, pitch and roll 0, field of view 90°, flat")}</span>`)
+        + row("Moves", `<span class="insp-ctrls" style="flex-wrap:wrap">${pb.moves}</span>`)
+        + row("Save view", `<span class="insp-ctrls"><input type="text" data-v360-viewname maxlength="60" placeholder="Name" style="max-width:120px"><button type="button" class="btn tiny" data-v360-saveview title="Save where the camera looks at the playhead as a view (library/presets — every project, and agents by its name)">Save</button></span>`); })()}
     ${row("Monitor", `<label style="flex:1 1 auto;display:flex;gap:6px;align-items:center;white-space:nowrap;color:var(--text);cursor:pointer" title="On: dragging on the monitor turns this clip's camera. Off: it moves the clip, as for any clip."><input type="checkbox" data-v360-look ${view360Ui.look ? "checked" : ""}> Drag turns the camera</label>`)}
     <canvas data-v360-map width="360" height="180" style="display:block;width:100%;aspect-ratio:2/1;margin:6px 0 2px;border-radius:6px;background:#111;cursor:crosshair" title="The whole sphere; the yellow outline is the frame. Click to aim the camera there."></canvas>
     <div class="insp-note" title="Alt-drag and Ctrl-wheel still pan and zoom the monitor. Click the map to aim the camera.">Drag: look · Shift: roll · wheel: FOV · double-click: reset</div>
     ${gpuNoteHtml()}
   </div>`;
 }
+/* TSG: 360 views and camera moves as presets (templates.js: built in, and the user's own in library/presets) */
+const view360Presets = () => [...Tpl.PRESETS, ...savedLib.presets].filter((p) => Tpl.isViewPreset(p));
+const view360Moves = () => [...Tpl.PRESETS, ...savedLib.presets].filter((p) => !Tpl.isViewPreset(p) && Tpl.moves360(p));
+/** The buttons of the views (attr: the data attribute naming one) and moves, for the Inspector and the clip window. */
+function view360PresetButtons(btn, viewAttr, moveAttr) {
+  const views = view360Presets().map((p) => btn(`${viewAttr}="${escapeHtml(p.id)}"`, escapeHtml(p.name), `Set the camera: ${escapeHtml(p.name)}${p.group === "View" ? "" : " (saved)"} — keys at the playhead where the clip has keys`)).join("");
+  const moves = view360Moves().map((p) => btn(`${moveAttr}="${escapeHtml(p.id)}"`, escapeHtml(p.name), p.anchor === "whole" ? "Keys the camera over the whole clip" : `Keys the camera from the playhead (${p.length} s)`)).join("");
+  return { views, moves };
+}
+/** A camera move on clip c: from the playhead (an "at" move) or over the clip (a loop); pitch / roll / fov kept in range. */
+function applyView360Move(c, p) {
+  Tpl.applyPreset(c, p, { at: clamp(state.time - c.start, 0, c.duration) });
+  const proj = c.props.viewProjection || "flat", R = { viewPitch: View360.PITCH, viewRoll: View360.ROLL, viewFov: View360.FOV[proj] };
+  for (const [ch, r] of Object.entries(R)) for (const kf of (c.keyframes && c.keyframes[ch]) || []) kf.v = clamp(kf.v, r[0], r[1]);
+  inspPropGen++; state.dirtyTimeline = true;
+}
+/** Save the camera of clip c at the playhead as a view preset (library/presets, every project). */
+async function saveView360Preset(c, name) {
+  const v = View360.viewOf(propsAtPlayhead(c));
+  const preset = { name, kind: "view", view: { viewYaw: +v.yaw.toFixed(2), viewPitch: +v.pitch.toFixed(2), viewRoll: +v.roll.toFixed(2), viewFov: +v.fov.toFixed(2), viewProjection: v.projection } };
+  const r = await fetch("/api/presets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preset }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  await fetchSaved("presets");
+  return j;
+}
 els.inspector.addEventListener("click", (e) => {
+  const mv = e.target.closest("[data-v360-move],[data-v360-saveview]");
+  if (mv) {
+    const c = getClip(state.selId);
+    if (!is360Clip(c)) return;
+    if (mv.dataset.v360Move) {
+      const p = Tpl.findPreset(mv.dataset.v360Move, savedLib.presets);
+      if (!p) return;
+      if (isGroupLocked(c)) { toastLocked(); return; }
+      pushUndo(); applyView360Move(c, p); scheduleSave(); renderInspector();
+      toast(`${p.name} on “${c.name || c.id}”`);
+    } else {
+      const name = (els.inspector.querySelector("[data-v360-viewname]")?.value || "").trim();
+      if (!name) { toast("Name the view first"); return; }
+      saveView360Preset(c, name).then((j) => { toast(`Saved the view “${j.name}” to ${j.file}`); renderInspector(); }, (err) => toast("Couldn't save the view: " + err.message));
+    }
+    return;
+  }
   const b = e.target.closest("[data-v360-proj],[data-v360-preset],[data-v360-reset],[data-v360-map]");
   if (!b) return;
   const c = getClip(state.selId);
@@ -14389,7 +14454,7 @@ els.inspector.addEventListener("click", (e) => {
     set = View360.lookAt(clamp(u, 0, 1), clamp(v, 0, 1));
     if ((c.props.viewProjection || "flat") === "planet") delete set.viewPitch;   // a planet stays a planet: only turn it
   } else if (b.dataset.v360Proj) set = b.dataset.v360Proj === "planet" ? View360.PRESETS.planet.set : { viewProjection: "flat", viewPitch: 0, viewFov: 90 };
-  else if (b.dataset.v360Preset) set = (View360.PRESETS[b.dataset.v360Preset] || {}).set;
+  else if (b.dataset.v360Preset) { const p = Tpl.findPreset(b.dataset.v360Preset, savedLib.presets); set = p && p.view; }
   else set = { ...View360.DEFAULTS };
   if (!set) return;
   pushUndo();

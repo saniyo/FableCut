@@ -313,6 +313,62 @@
       try { Mask.checkCompositing(c.props, videoTrackIds(), c.track, true); } catch (err) { throw new Error(`${label}: props.${err.message}`); }
       if (!c.props.matte) delete c.props.matteTrack;
     };
+    /** TSG: set a 360 clip's view (setView360, a view preset): values, or keys at `at` (timeline s) where the channel is
+     *  keyed or key:true; lookAt is a point of the sphere picture. Values kept in range. Returns what it did. */
+    const setViewOn = (c, given, { lookAt, at, key, name, op } = {}) => {
+      const m = (proj.media || []).find((x) => x.id === c.mediaId);
+      if (c.kind !== "video" || !View360.isSpherical(m)) throw new Error(`${name}: ${c.id} isn't a clip of a 360 file (media with spherical)`);
+      refuseLocked(name, lockReason(c), op || {});
+      const set = { ...(given || {}) };
+      const known = [...View360.KEYS, "viewProjection"];
+      for (const k of Object.keys(set)) if (!known.includes(k)) throw new Error(`${name}: set takes ${known.join(", ")} — not ${k}`);
+      c.props = c.props || {}; c.keyframes = c.keyframes || {};
+      const projection = set.viewProjection != null ? set.viewProjection : c.props.viewProjection || "flat";
+      if (!View360.PROJECTIONS.includes(projection)) throw new Error(`${name}: viewProjection is ${View360.PROJECTIONS.join(" | ")}`);
+      if (lookAt != null) {
+        const x = +lookAt.x, y = +lookAt.y;
+        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw new Error(`${name}: lookAt is {x, y}, a point of the sphere picture as fractions 0…1 (fablecut_360 shows it)`);
+        const la = View360.lookAt(x, y);
+        set.viewYaw = la.viewYaw;
+        if (projection !== "planet") set.viewPitch = la.viewPitch;   // a little planet looks straight down: only its yaw turns
+      }
+      if (!Object.keys(set).length) throw new Error(`${name} needs set:{…} or lookAt:{x, y}`);
+      const t = at == null ? c.start : +at;
+      if (!Number.isFinite(t) || t < c.start - 1e-6 || t > c.start + c.duration + 1e-6)
+        throw new Error(`${name}: at ${at} s is outside ${c.id} (${c.start}–${+(c.start + c.duration).toFixed(3)} s)`);
+      const lt = +Math.min(c.duration, Math.max(0, t - c.start)).toFixed(4);
+      const lim = (v, [lo, hi]) => Math.min(hi, Math.max(lo, v));
+      const range = { viewPitch: View360.PITCH, viewRoll: View360.ROLL, viewFov: View360.FOV[projection] };
+      const done = [];
+      if (set.viewProjection != null) {
+        c.props.viewProjection = projection;
+        // the field of view has another range in the other projection: what the clip had moves into it
+        if (c.props.viewFov != null) c.props.viewFov = lim(+c.props.viewFov, range.viewFov);
+        for (const kf of c.keyframes.viewFov || []) kf.v = lim(+kf.v, range.viewFov);
+        done.push(`viewProjection=${projection}`);
+      }
+      for (const k of View360.KEYS) {
+        if (!(k in set)) continue;
+        let v = +set[k];
+        if (!Number.isFinite(v)) throw new Error(`${name}: ${k} is degrees (a number)`);
+        const asked = v;
+        v = k === "viewYaw" ? View360.wrap180(v) : lim(v, range[k]);
+        v = +v.toFixed(3);
+        const keyed = Array.isArray(c.keyframes[k]) && c.keyframes[k].length > 0;
+        if (keyed && key === false) throw new Error(`${name}: ${k} of ${c.id} is keyed — key it at \`at\` (leave key out, or key:true), or clear its keys first`);
+        if (key === true || keyed) {
+          const list = keyed ? c.keyframes[k] : [];
+          const hit = list.find((x) => Math.abs(x.t - lt) < 1e-3);
+          if (hit) hit.v = v; else list.push({ t: lt, v });
+          list.sort((a, b) => a.t - b.t);
+          c.keyframes[k] = list;
+          done.push(`${k}◆${lt}s=${v}`);
+        } else { c.props[k] = v; done.push(`${k}=${v}`); }
+        if (k !== "viewYaw" && Math.abs(asked - v) > 1e-6) done.push(`(${k} ${asked} kept in ${range[k].join("…")})`);
+      }
+      try { View360.checkView(c); } catch (err) { throw new Error(`${name}: ${c.id}: ${err.message}`); }
+      return done;
+    };
     const applyOps = (opList) => { for (const op of opList) {
       switch (op.op) {
         case "addClip": {
@@ -859,7 +915,17 @@
             if (!c) throw new Error("applyPreset: no clip " + id + (inCompId ? ` in comp ${inCompId}` : ""));
             if (c.kind === "audio" || c.kind === "adjust") throw new Error(`applyPreset: clip ${id} is ${c.kind} — presets animate visual clips`);
             refuseLocked("applyPreset", lockReason(c), op);
+            // TSG: a 360 view is set like the camera controls (keys where keyed, or key:true); a camera move keys the view
+            if (Templates.isViewPreset(p)) { setViewOn(c, p.view, { at: typeof op.at === "number" ? op.at : undefined, key: op.key, name: "applyPreset", op }); continue; }
+            if (Templates.moves360(p)) {
+              const m = (proj.media || []).find((x) => x.id === c.mediaId);
+              if (c.kind !== "video" || !View360.isSpherical(m)) throw new Error(`applyPreset: ${p.name} moves a 360 camera — ${id} isn't a clip of a 360 file`);
+            }
             Templates.applyPreset(c, p, { length: op.length, at: typeof op.at === "number" ? op.at - c.start : undefined });
+            if (Templates.moves360(p)) {   // relative keys can run past a range: keep them in it
+              const proj360 = c.props.viewProjection || "flat", R = { viewPitch: View360.PITCH, viewRoll: View360.ROLL, viewFov: View360.FOV[proj360] };
+              for (const [ch, r] of Object.entries(R)) for (const kf of c.keyframes[ch] || []) kf.v = Math.min(r[1], Math.max(r[0], kf.v));
+            }
           }
           notes.push(`~${ids.join(",")}.${p.id}`);
           break;
@@ -899,10 +965,20 @@
         }
         case "savePreset": {
           // {op:"savePreset", id: clip id, name, anchor?:"in"|"out"|"whole", from?, to?} (clip seconds) or {op:"savePreset", preset:{…}}
+          // TSG: {op:"savePreset", id, name, view:true, at?} — a 360 clip's view at timeline time `at` (default its start) as a view preset
           let p;
           try {
             if (op.preset) p = Templates.normalizePreset(op.preset, true);
-            else {
+            else if (op.view) {
+              const c = proj.clips.find((x) => x.id === op.id);
+              if (!c) throw new Error("no clip " + op.id);
+              const m = (proj.media || []).find((x) => x.id === c.mediaId);
+              if (c.kind !== "video" || !View360.isSpherical(m)) throw new Error(`${c.id} isn't a clip of a 360 file`);
+              const t = typeof op.at === "number" ? op.at : c.start;
+              const v = View360.viewAt(c, Math.min(c.duration, Math.max(0, t - c.start)));
+              p = Templates.normalizePreset({ name: op.name || "View", kind: "view",
+                view: { viewYaw: v.yaw, viewPitch: v.pitch, viewRoll: v.roll, viewFov: v.fov, viewProjection: v.projection } }, true);
+            } else {
               const c = proj.clips.find((x) => x.id === op.id);
               if (!c) throw new Error("no clip " + op.id);
               const times = Object.values(c.keyframes || {}).flat().map((x) => x.t);
@@ -1009,57 +1085,7 @@
           //   key?: true (key it at `at`) | false (a plain value; refused on a keyed channel) — a keyed channel keys by default
           const c = proj.clips.find((x) => x.id === op.id);
           if (!c) throw new Error("setView360: no clip " + op.id);
-          const m = (proj.media || []).find((x) => x.id === c.mediaId);
-          if (c.kind !== "video" || !View360.isSpherical(m)) throw new Error(`setView360: ${op.id} isn't a clip of a 360 file (media with spherical)`);
-          refuseLocked("setView360", lockReason(c), op);
-          const set = { ...(op.set || {}) };
-          const known = [...View360.KEYS, "viewProjection"];
-          for (const k of Object.keys(set)) if (!known.includes(k)) throw new Error(`setView360: set takes ${known.join(", ")} — not ${k}`);
-          c.props = c.props || {}; c.keyframes = c.keyframes || {};
-          const projection = set.viewProjection != null ? set.viewProjection : c.props.viewProjection || "flat";
-          if (!View360.PROJECTIONS.includes(projection)) throw new Error(`setView360: viewProjection is ${View360.PROJECTIONS.join(" | ")}`);
-          if (op.lookAt != null) {
-            const x = +op.lookAt.x, y = +op.lookAt.y;
-            if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw new Error("setView360: lookAt is {x, y}, a point of the sphere picture as fractions 0…1 (fablecut_360 shows it)");
-            const la = View360.lookAt(x, y);
-            set.viewYaw = la.viewYaw;
-            if (projection !== "planet") set.viewPitch = la.viewPitch;   // a little planet looks straight down: only its yaw turns
-          }
-          if (!Object.keys(set).length) throw new Error("setView360 needs set:{…} or lookAt:{x, y}");
-          const at = op.at == null ? c.start : +op.at;
-          if (!Number.isFinite(at) || at < c.start - 1e-6 || at > c.start + c.duration + 1e-6)
-            throw new Error(`setView360: at ${op.at} s is outside ${op.id} (${c.start}–${+(c.start + c.duration).toFixed(3)} s)`);
-          const lt = +Math.min(c.duration, Math.max(0, at - c.start)).toFixed(4);
-          const lim = (v, [lo, hi]) => Math.min(hi, Math.max(lo, v));
-          const range = { viewPitch: View360.PITCH, viewRoll: View360.ROLL, viewFov: View360.FOV[projection] };
-          const done = [];
-          if (set.viewProjection != null) {
-            c.props.viewProjection = projection;
-            // the field of view has another range in the other projection: what the clip had moves into it
-            if (c.props.viewFov != null) c.props.viewFov = lim(+c.props.viewFov, range.viewFov);
-            for (const kf of c.keyframes.viewFov || []) kf.v = lim(+kf.v, range.viewFov);
-            done.push(`viewProjection=${projection}`);
-          }
-          for (const k of View360.KEYS) {
-            if (!(k in set)) continue;
-            let v = +set[k];
-            if (!Number.isFinite(v)) throw new Error(`setView360: ${k} is degrees (a number)`);
-            const asked = v;
-            v = k === "viewYaw" ? View360.wrap180(v) : lim(v, range[k]);
-            v = +v.toFixed(3);
-            const keyed = Array.isArray(c.keyframes[k]) && c.keyframes[k].length > 0;
-            if (keyed && op.key === false) throw new Error(`setView360: ${k} of ${op.id} is keyed — key it at \`at\` (leave key out, or key:true), or clear its keys first`);
-            if (op.key === true || keyed) {
-              const list = keyed ? c.keyframes[k] : [];
-              const hit = list.find((x) => Math.abs(x.t - lt) < 1e-3);
-              if (hit) hit.v = v; else list.push({ t: lt, v });
-              list.sort((a, b) => a.t - b.t);
-              c.keyframes[k] = list;
-              done.push(`${k}◆${lt}s=${v}`);
-            } else { c.props[k] = v; done.push(`${k}=${v}`); }
-            if (k !== "viewYaw" && Math.abs(asked - v) > 1e-6) done.push(`(${k} ${asked} kept in ${range[k].join("…")})`);
-          }
-          try { View360.checkView(c); } catch (err) { throw new Error(`setView360: ${op.id}: ${err.message}`); }
+          const done = setViewOn(c, op.set || {}, { lookAt: op.lookAt, at: op.at, key: op.key, name: "setView360", op });
           notes.push(`~${op.id}.view(${done.join(" ")})`);
           break;
         }
