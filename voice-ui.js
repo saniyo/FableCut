@@ -294,6 +294,7 @@
   /* ── the pill and the window ── */
   const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
   const pill = h(`<div class="vo-pill" role="group" aria-label="Voice recording">
+    <span class="vo-grab" title="Drag the button anywhere: it stays where you leave it"></span>
     <button type="button" class="vo-go" title="Open the prompter and record: count-in, then the timeline plays and your microphone is recorded"><i></i><b>REC</b></button>
     <button type="button" class="vo-open" title="Prompter: microphone level, settings and takes">Prompter</button></div>`);
   const shield = h(`<div class="vo-shield" hidden></div>`);      // while recording, a stray click can't move the playhead
@@ -339,13 +340,14 @@
       const r = el.getBoundingClientRect(), x = e.clientX, y = e.clientY;
       moved = false;
       const move = (ev) => {
+        if (ev.pointerType === "mouse" && !ev.buttons) { up(); return; }      // let go outside the browser window
         const dx = ev.clientX - x, dy = ev.clientY - y;
         if (!moved && Math.hypot(dx, dy) < 5) return;
-        moved = true;
+        moved = true; el.classList.add("moving");
         if (resize) { el.style.width = Math.max(300, r.width + dx) + "px"; el.style.height = Math.max(380, r.height + dy) + "px"; }
         else { el.style.left = Math.max(4, Math.min(innerWidth - r.width - 4, r.left + dx)) + "px"; el.style.top = Math.max(4, Math.min(innerHeight - r.height - 4, r.top + dy)) + "px"; }
       };
-      const up = () => { removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true);
+      const up = () => { removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true); el.classList.remove("moving");
         if (moved) { const n = el.getBoundingClientRect(); store(key, el === win ? { x: n.left, y: n.top, w: n.width, h: n.height } : { x: n.left, y: n.top }); } };
       addEventListener("pointermove", move, true); addEventListener("pointerup", up, true); addEventListener("pointercancel", up, true);
     });

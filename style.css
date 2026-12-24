@@ -4963,6 +4963,10 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 
 /* TSG: voice recording (voice-ui.js) — the floating pill and the prompter window */
 .vo-pill { position: fixed; z-index: 10002; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--panel-head); border: 1px solid var(--border); border-radius: 999px; box-shadow: 0 8px 28px rgba(0, 0, 0, .55); touch-action: none; user-select: none; }
+.vo-pill { cursor: grab; }
+.vo-pill.moving, .vo-pill.moving button { cursor: grabbing; }
+.vo-grab { align-self: stretch; width: 14px; margin: 8px 2px 8px 10px; opacity: .55; background: radial-gradient(circle, var(--text) 1.3px, transparent 1.6px) 0 0 / 7px 7px; }
+.vo-pill:hover .vo-grab { opacity: 1; }
 .vo-pill button { border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; padding: 10px 14px; border-radius: 999px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
 .vo-pill button:hover { background: rgba(255, 255, 255, .07); }
 .vo-pill .vo-go { background: var(--danger); color: #fff; }
