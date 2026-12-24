@@ -1,8 +1,9 @@
 /* FableCut voice-ui — the prompter: record a voice-over right in the editor.
 
-   A pill floats over everything: “● REC” opens the prompter window and goes (count-in, the timeline plays, the
-   microphone records); “Prompter” opens the window to look at the level and the settings first. Stop with the
-   button, Space, or by reaching the end; Esc throws the recording away. The take is uploaded to media/ as a WAV
+   A round REC button floats over everything. A click opens the prompter window and goes (count-in, the timeline
+   plays, the microphone records); pressing and pulling moves the button, and it stays where it is left. The tab
+   at its side, “Prompter”, opens the window to look at the level and the settings first. Stop with the button,
+   Space, or by reaching the end; Esc throws the recording away. The take is uploaded to media/ as a WAV
    and put on the timeline of the chosen sequence, with no dialogs. Earlier takes stay in the media bin and in the
    window's list, to hear and to put back.
 
@@ -294,9 +295,8 @@
   /* ── the pill and the window ── */
   const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
   const pill = h(`<div class="vo-pill" role="group" aria-label="Voice recording">
-    <span class="vo-grab" title="Drag the button anywhere: it stays where you leave it"></span>
-    <button type="button" class="vo-go" title="Open the prompter and record: count-in, then the timeline plays and your microphone is recorded"><i></i><b>REC</b></button>
-    <button type="button" class="vo-open" title="Prompter: microphone level, settings and takes">Prompter</button></div>`);
+    <button type="button" class="vo-open" title="Prompter: microphone level, settings and takes"><span>Prompter</span></button>
+    <button type="button" class="vo-go" title="Click: record. Press and pull: move the button"><i></i><b>REC</b></button></div>`);
   const shield = h(`<div class="vo-shield" hidden></div>`);      // while recording, a stray click can't move the playhead
   const win = h(`<div class="vo-win" hidden role="dialog" aria-label="Prompter">
     <div class="vo-head"><span class="vo-title">Prompter</span>
@@ -345,7 +345,7 @@
         if (!moved && Math.hypot(dx, dy) < 5) return;
         moved = true; el.classList.add("moving");
         if (resize) { el.style.width = Math.max(300, r.width + dx) + "px"; el.style.height = Math.max(380, r.height + dy) + "px"; }
-        else { el.style.left = Math.max(4, Math.min(innerWidth - r.width - 4, r.left + dx)) + "px"; el.style.top = Math.max(4, Math.min(innerHeight - r.height - 4, r.top + dy)) + "px"; }
+        else { el.style.left = Math.max(4, Math.min(innerWidth - r.width - 4, r.left + dx)) + "px"; el.style.top = Math.max(4, Math.min(innerHeight - r.height - 4, r.top + dy)) + "px"; if (el === pill) sidePill(); }
       };
       const up = () => { removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true); el.classList.remove("moving");
         if (moved) { const n = el.getBoundingClientRect(); store(key, el === win ? { x: n.left, y: n.top, w: n.width, h: n.height } : { x: n.left, y: n.top }); } };
@@ -353,7 +353,9 @@
     });
     handle.addEventListener("click", (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);   // a drag isn't a click
   }
-  const placePill = () => place(pill, "pill", () => ({ x: innerWidth - 210, y: innerHeight - 92 }));
+  /** The Prompter tab comes out on the side that has room for it. */
+  const sidePill = () => { const r = pill.getBoundingClientRect(); pill.classList.toggle("flip", r.left + r.width / 2 > innerWidth / 2); };
+  const placePill = () => { place(pill, "rec", () => ({ x: innerWidth - 122, y: innerHeight - 128 })); sidePill(); };
   const placeWin = () => place(win, "win", () => { const hh = Math.min(innerHeight - 40, 860), w = Math.max(340, Math.min(460, innerWidth * 0.3)); return { x: Math.max(8, (innerWidth - w) / 2), y: 20, w, h: hh }; });
 
   async function open(go) {
@@ -492,7 +494,7 @@
   addEventListener("beforeunload", (e) => { if (rec || unsaved || busy) { e.preventDefault(); e.returnValue = ""; } });
   addEventListener("resize", () => { placePill(); if (!win.hidden && !document.fullscreenElement) placeWin(); });
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener("devicechange", () => { if (!win.hidden && !rec) fillDevices(); });
-  dragging(pill, pill, "pill"); dragging(q(".vo-head"), win, "win"); dragging(q(".vo-grip"), win, "win", true);
+  dragging(pill, pill, "rec"); dragging(q(".vo-head"), win, "win"); dragging(q(".vo-grip"), win, "win", true);
   setInterval(() => { if (!win.hidden && !rec) paint(); }, 1000);        // takes added or removed elsewhere (undo, an agent)
   placePill();
   self.FableCutPrompter = { open, close, start, stop: finish, cancel, get state() { return { phase: rec ? rec.phase : null, open: !win.hidden, mic: mic.stream ? "on" : mic.error || "off", level: V.toDb(mic.level.peak), message: message && message.text, unsaved: !!unsaved, route: route() }; } };

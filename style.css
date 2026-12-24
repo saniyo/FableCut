@@ -4962,19 +4962,27 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 .reload-banner .btn.tiny:not(.primary) { background: transparent; color: #1b1b1f; border-color: rgba(0, 0, 0, .3); }
 
 /* TSG: voice recording (voice-ui.js) — the floating pill and the prompter window */
-.vo-pill { position: fixed; z-index: 10002; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--panel-head); border: 1px solid var(--border); border-radius: 999px; box-shadow: 0 8px 28px rgba(0, 0, 0, .55); touch-action: none; user-select: none; }
-.vo-pill { cursor: grab; }
-.vo-pill.moving, .vo-pill.moving button { cursor: grabbing; }
-.vo-grab { align-self: stretch; width: 14px; margin: 8px 2px 8px 10px; opacity: .55; background: radial-gradient(circle, var(--text) 1.3px, transparent 1.6px) 0 0 / 7px 7px; }
-.vo-pill:hover .vo-grab { opacity: 1; }
-.vo-pill button { border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; padding: 10px 14px; border-radius: 999px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
-.vo-pill button:hover { background: rgba(255, 255, 255, .07); }
-.vo-pill .vo-go { background: var(--danger); color: #fff; }
-.vo-pill .vo-go:hover { background: #f05a5f; }
-.vo-go i, .vo-rec i { width: 12px; height: 12px; border-radius: 50%; background: #fff; display: inline-block; }
-.vo-pill.on .vo-go i, .vo-win.on .vo-rec i { border-radius: 2px; }
+.vo-pill { position: fixed; z-index: 10002; width: 88px; height: 88px; touch-action: none; user-select: none; }
+.vo-pill button { border: 0; font: inherit; cursor: pointer; }
+.vo-pill .vo-go { position: absolute; inset: 0; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  color: #fff; background: radial-gradient(circle at 50% 32%, #f8696d, var(--danger) 58%, #c9343a); border: 4px solid #fff; box-shadow: 0 10px 28px rgba(0, 0, 0, .55); transition: transform .15s ease-out, box-shadow .15s ease-out; }
+.vo-pill .vo-go b { font-size: 22px; font-weight: 800; line-height: 1; }
+.vo-pill .vo-go:hover { transform: scale(1.05); }
+.vo-pill .vo-go:active { transform: scale(.96); }
+.vo-go i { display: none; }
+.vo-pill.on .vo-go i { display: block; width: 18px; height: 18px; border-radius: 4px; background: #fff; }
+.vo-pill.on .vo-go b { font-size: 14px; }
+.vo-pill.on::before { content: ""; position: absolute; inset: -9px; border-radius: 50%; border: 3px solid var(--danger); animation: vo-blink 1s steps(2, jump-none) infinite; }
+.vo-pill .vo-open { position: absolute; top: 18px; left: 44px; height: 52px; padding: 0 24px 0 58px; border-radius: 0 26px 26px 0; background: var(--panel-head); color: var(--text); font-size: 15px; font-weight: 600; border: 1px solid #45454f; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); white-space: nowrap; }
+.vo-pill .vo-open:hover { background: #30303a; }
+.vo-pill.flip .vo-open { left: auto; right: 44px; padding: 0 58px 0 24px; border-radius: 26px 0 0 26px; }
 .vo-pill.on .vo-open { display: none; }
-.vo-pill button:focus-visible, .vo-win button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vo-pill.moving, .vo-pill.moving button { cursor: grabbing; }
+.vo-pill.moving .vo-go { transform: scale(1.08); box-shadow: 0 18px 40px rgba(0, 0, 0, .6); }
+.vo-rec i { width: 12px; height: 12px; border-radius: 50%; background: #fff; display: inline-block; }
+.vo-win.on .vo-rec i { border-radius: 2px; }
+.vo-pill button:focus-visible, .vo-win button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .vo-pill .vo-go { transition: none; } .vo-pill.on::before { animation: none; } }
 .vo-shield { position: fixed; inset: 0; z-index: 9999; background: rgba(0, 0, 0, .45); }
 .vo-shield[hidden], .vo-win[hidden], .vo-win [hidden] { display: none !important; }
 .vo-win { position: fixed; z-index: 10001; display: flex; flex-direction: column; min-width: 300px; min-height: 380px; background: var(--panel); color: var(--text); font-size: 13px; border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 48px rgba(0, 0, 0, .65); overflow: hidden; }
