@@ -24,7 +24,7 @@
   const LS = "fc.voice.";
   const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(LS + k)); return v == null ? d : v; } catch { return d; } };
   const store = (k, v) => { try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch { } };
-  const opt = { device: "", gain: 0, count: 3, from: "start", guide: 100, offset: 0, echo: false, noise: false, agc: false, ...load("opt", {}) };
+  const opt = { device: "", gain: 0, count: 3, from: "start", guide: 100, offset: 0, side: "right", echo: false, noise: false, agc: false, ...load("opt", {}) };
   const saveOpt = () => store("opt", opt);
   const perProject = () => load("p." + (runtime.projectId || "local"), {});
   const setPerProject = (o) => store("p." + (runtime.projectId || "local"), { ...perProject(), ...o });
@@ -319,6 +319,7 @@
         <label title="The editor's sound in your headphones while you record. It is never in the recording, but without headphones the microphone hears it">Guide volume<span class="vo-num"><input type="range" data-o="guide" min="0" max="100" step="5"><input type="number" data-o="guide" min="0" max="100" step="5"> %</span></label>
         <label>Input gain<span class="vo-num"><input type="range" data-o="gain" min="-12" max="24" step="1"><input type="number" data-o="gain" min="-12" max="24" step="1"> dB</span></label>
         <label title="Moves the voice on the timeline: + later, − earlier. The takes already there follow">Sync<span class="vo-num"><input type="range" data-o="offset" min="-500" max="500" step="10"><input type="number" data-o="offset" min="-2000" max="2000" step="10"> ms</span></label>
+        <label>Prompter tab<select data-o="side" title="Which side of the REC button the Prompter tab is on"><option value="right">On the right</option><option value="left">On the left</option></select></label>
         <div class="vo-checks"><label><input type="checkbox" data-o="noise"> Noise suppression</label><label><input type="checkbox" data-o="echo"> Echo cancellation</label><label><input type="checkbox" data-o="agc"> Auto level</label></div>
       </details></div>
     <div class="vo-grip"></div></div>`);
@@ -326,11 +327,17 @@
   const q = (s) => win.querySelector(s), cv = q("canvas"), cx = cv.getContext("2d");
   const live = () => !!rec && (rec.phase === "play" || rec.phase === "tail");
 
+  /** How far left and right an element may go: the button keeps room for its Prompter tab. */
+  function reach(el, w) {
+    const tab = el === pill ? 124 : 0, left = opt.side === "left";
+    return [4 + (left ? tab : 0), innerWidth - w - 4 - (left ? 0 : tab)];
+  }
+  const within = (v, [lo, hi]) => Math.max(lo, Math.min(hi, v));
   function place(el, key, def) {
     const p = load(key, null) || def();
     if (p.w) { el.style.width = Math.min(p.w, innerWidth - 16) + "px"; el.style.height = Math.min(p.h, innerHeight - 16) + "px"; }
     const r = el.getBoundingClientRect();
-    el.style.left = Math.max(4, Math.min(innerWidth - r.width - 4, p.x)) + "px";
+    el.style.left = within(p.x, reach(el, r.width)) + "px";
     el.style.top = Math.max(4, Math.min(innerHeight - r.height - 4, p.y)) + "px";
   }
   function dragging(handle, el, key, resize) {
@@ -345,7 +352,7 @@
         if (!moved && Math.hypot(dx, dy) < 5) return;
         moved = true; el.classList.add("moving");
         if (resize) { el.style.width = Math.max(300, r.width + dx) + "px"; el.style.height = Math.max(380, r.height + dy) + "px"; }
-        else { el.style.left = Math.max(4, Math.min(innerWidth - r.width - 4, r.left + dx)) + "px"; el.style.top = Math.max(4, Math.min(innerHeight - r.height - 4, r.top + dy)) + "px"; if (el === pill) sidePill(); }
+        else { el.style.left = within(r.left + dx, reach(el, r.width)) + "px"; el.style.top = Math.max(4, Math.min(innerHeight - r.height - 4, r.top + dy)) + "px"; }
       };
       const up = () => { removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true); el.classList.remove("moving");
         if (moved) { const n = el.getBoundingClientRect(); store(key, el === win ? { x: n.left, y: n.top, w: n.width, h: n.height } : { x: n.left, y: n.top }); } };
@@ -353,9 +360,7 @@
     });
     handle.addEventListener("click", (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);   // a drag isn't a click
   }
-  /** The Prompter tab comes out on the side that has room for it. */
-  const sidePill = () => { const r = pill.getBoundingClientRect(); pill.classList.toggle("flip", r.left + r.width / 2 > innerWidth / 2); };
-  const placePill = () => { place(pill, "rec", () => ({ x: innerWidth - 122, y: innerHeight - 128 })); sidePill(); };
+  const placePill = () => { pill.classList.toggle("flip", opt.side === "left"); place(pill, "rec", () => ({ x: innerWidth, y: innerHeight - 128 })); };
   const placeWin = () => place(win, "win", () => { const hh = Math.min(innerHeight - 40, 860), w = Math.max(340, Math.min(460, innerWidth * 0.3)); return { x: Math.max(8, (innerWidth - w) / 2), y: 20, w, h: hh }; });
 
   async function open(go) {
@@ -476,6 +481,7 @@
     if (e.target.type === "checkbox") opt[k] = e.target.checked; else if (e.target.tagName === "SELECT") opt[k] = e.target.value;
     saveOpt();
     if (k === "offset") resync();
+    if (k === "side") placePill();
     if (["device", "echo", "noise", "agc"].includes(k)) { e.target.blur(); await openMic(); }
     paint();
   });
