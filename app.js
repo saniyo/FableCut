@@ -1752,6 +1752,7 @@ function projectJSONHere() {
       if (m.tags && m.tags.length) mo.tags = m.tags.slice();
       if (derivedFrom) { mo.derivedFrom = derivedFrom; if (denoise) mo.denoise = denoise; }
       if (View360.isSpherical(m)) mo.spherical = { ...m.spherical };   // a 360 panorama (view360.js)
+      if (m.voice) mo.voice = { ...m.voice };   // TSG: a voice take and where it belongs (voice-rec.js)
       const lic = FableCutMusic.cleanLicense(m.license);
       if (lic) mo.license = lic;
       return mo;
@@ -1854,7 +1855,7 @@ function holdSync(force) {
   return false;
 }
 async function syncFromServer(force, opts = {}) {
-  if (state.gesture || state.exporting) { runtime.pendingSync = true; if (force) runtime.pendingForce = true; return false; }
+  if (state.gesture || state.exporting || runtime.voiceRec) { runtime.pendingSync = true; if (force) runtime.pendingForce = true; return false; }   // voiceRec: TSG, a voice is being recorded
   if (runtime.saveLine && !opts.saving) return holdSync(force);   // the answer to that save says what the disk holds
   if (runtime.pendingForce) { force = true; runtime.pendingForce = false; }
   runtime.pendingSync = false;

@@ -2555,6 +2555,21 @@ compositions are rendered too; a 360 file without lens files renders from its pa
   refuse the whole patch.
 - Check the framing with `fablecut_frame {time}` (the composed timeline, projected).
 
+## Voice takes (the prompter, `voice-ui.js`)
+
+The user records a voice-over in the editor: a floating **● REC** pill opens the Prompter window,
+counts in, plays the prompter sequence and records the microphone. The take is uploaded to
+`media/` (mono 24-bit WAV) and put on an audio track of the target sequence.
+
+A take's media entry carries `voice: {take, seq, track, start, pre, lat, dur, whole}`: its number,
+the sequence and track it belongs to, the timeline second it began at, the seconds in the file
+before that moment, the measured delay, its length. To place one yourself: `start` = `voice.start`,
+`in` = `voice.pre + voice.lat` (minus the user's Sync in seconds), `duration` = `voice.dur`.
+Earlier takes stay in the bin folder "Voice takes" (`f_voice`): don't remove them unless asked, and
+keep the `voice` key when you edit media. While a voice is being recorded the tab holds outside
+edits back and loads them when the take is saved. Needs a secure context (localhost, https, or the
+address allowed in `chrome://flags/#unsafely-treat-insecure-origin-as-secure`).
+
 ## Look at the footage (`fablecut_frame`)
 
 `fablecut_analyze_reference` gives you the **ears** — where the cuts are, how hard

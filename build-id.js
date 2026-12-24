@@ -15,7 +15,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
-const WORKERS = ["transcribe-worker.js", "ruler-worker.js", "fx-worklet.js", "meter-worklet.js"];
+const WORKERS = ["transcribe-worker.js", "ruler-worker.js", "fx-worklet.js", "meter-worklet.js", "voice-worklet.js"];
 
 function clientFiles(root) {
   let html = "";
