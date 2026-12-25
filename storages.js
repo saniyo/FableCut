@@ -110,6 +110,9 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     if (!ROOTS.some((r) => { try { return inside(d, fs.realpathSync(r)); } catch { return false; } }) || d.split(path.sep).some((x) => x.startsWith("."))) throw err(403, `only folders under ${ROOTS.join(", ")} can be connected, and no hidden ones`);
     return d;
   }
+  const QUICK = ["--contimeout", "10s", "--timeout", "20s", "--retries", "1", "--low-level-retries", "2"];
+  function writable(dir, id) { const t = path.join(dir, `.fablecut-${id}`); try { fs.writeFileSync(t, ""); fs.unlinkSync(t); } catch { throw err(403, "the editor may not write to that folder"); } }
+  async function writableThere(to, id, conf = CONF) { const f = `${to}/fablecut-test-${id}.txt`; await run(["rcat", f, ...QUICK], { conf, input: "ok", timeout: 40000 }); await run(["deletefile", f, ...QUICK], { conf, timeout: 40000 }); }
   /** The keys an SSH server shows: what known_hosts holds, and their fingerprints for the user to compare. */
   function hostKeys(host, port = "22") {
     return new Promise((ok, no) => {
@@ -131,7 +134,7 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     const id = "s" + crypto.randomBytes(4).toString("hex");
     if (a.kind === "local") {
       const dir = localDir(a.address);
-      if (a.role !== "footage") { const t = path.join(dir, `.fablecut-${id}`); try { fs.writeFileSync(t, ""); fs.unlinkSync(t); } catch { throw err(403, "the editor may not write to that folder"); } }
+      if (a.role !== "footage") writable(dir, id);
       return { id, dir, conf: null };
     }
     if (!hasRclone()) throw err(409, "remote storages need rclone, and it isn't installed on this server");
@@ -145,10 +148,10 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     if (pass) conf[a.kind === "s3" ? "secret_access_key" : "pass"] = a.kind === "s3" ? pass : (await run(["obscure", "-"], { input: pass, timeout: 10000 })).trim();
     const text = section(id, conf), tmp = path.join(HOME, `${id}.probe.conf`);
     writeFile(tmp, text, 0o600); if (known) writeFile(conf.known_hosts_file, known, 0o600);
-    const to = at({ id, dir }), quick = ["--contimeout", "10s", "--timeout", "20s", "--retries", "1", "--low-level-retries", "2"];
+    const to = at({ id, dir });
     try {
-      await run(["lsf", to, "--max-depth", "1", ...quick], { conf: tmp, timeout: 40000 });
-      if (a.role !== "footage") { const f = `${to}/fablecut-test-${id}.txt`; await run(["rcat", f, ...quick], { conf: tmp, input: "ok", timeout: 40000 }); await run(["deletefile", f, ...quick], { conf: tmp, timeout: 40000 }); }
+      await run(["lsf", to, "--max-depth", "1", ...QUICK], { conf: tmp, timeout: 40000 });
+      if (a.role !== "footage") await writableThere(to, id, tmp);
       fine = true;
       return { id, dir, conf: a.kind === "drive" ? fs.readFileSync(tmp, "utf8") : text };   // drive: rclone may have renewed the token
     } finally { fs.rmSync(tmp, { force: true }); if (!fine) forget(id); }
@@ -162,9 +165,10 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     save([...mine(), s]); if (s.role === "footage") mount(s); changed(s);
     return view(s);
   }
+  const kept = (id) => projects.list({ archived: "all" }).projects.filter((p) => (containers.meta(p.id).stored || {}).storage === id);
   function remove(id) {
     const s = get(id); if (s.fixed) throw err(409, "this one is set by the server and stays");
-    const held = projects.list({ archived: "all" }).projects.filter((p) => (containers.meta(p.id).stored || {}).storage === id);
+    const held = kept(id);
     if (held.length) throw err(409, `${held.length} project${held.length === 1 ? " is" : "s are"} kept there: bring ${held.length === 1 ? "it" : "them"} back first`);
     if (job && job.state === "running" && job.storage === id) throw err(409, "wait: files are being copied there");
     unmount(id); save(mine().filter((x) => x.id !== id));
@@ -292,17 +296,29 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     return { id: s.id, name: s.name, kind: s.kind, kindName: KINDS[s.kind].name, role: s.role, fixed: !!s.fixed, address: s.kind === "local" ? s.dir : s.address || "", ok, error: ok ? null : m?.error || (s.kind === "local" ? "the folder isn't there now" : hasRclone() ? "connecting" : "rclone isn't installed"), free, copied: s.copied || null };
   }
   function list() { const j = job && { kind: job.kind, storage: job.storage, id: job.id, state: job.state, part: +job.part.toFixed(3), error: job.error, at: job.at }; return { rclone: hasRclone(), kinds: Object.entries(KINDS).map(([id, k]) => ({ id, name: k.name })), storages: all().map(view), job: j }; }
-  function rename(id, name) { const s = get(id); if (s.fixed) throw err(409, "this one is set by the server"); const n = plain(name, "the name").slice(0, 60); if (!n) throw err(400, "type a name"); save(mine().map((x) => x.id === id ? { ...x, name: n } : x)); return view(get(id)); }
+  /** Another name or another use; the password stays as it is. */
+  async function change({ id, name, role }) {
+    const s = get(id); if (s.fixed) throw err(409, "this one is set by the server");
+    const n = name === undefined ? s.name : plain(name, "the name").slice(0, 60); if (!n) throw err(400, "type a name");
+    if (role !== undefined && role !== s.role) {
+      if (!ROLES.includes(role)) throw err(400, "role is footage, archive or backup");
+      const free = () => { if (job && job.state === "running" && job.storage === id) throw err(409, "wait: files are being copied there"); if (kept(id).length) throw err(409, "projects are kept there: bring them back first"); };
+      free(); if (role !== "footage") s.kind === "local" ? writable(s.dir, id) : await writableThere(at(s), id); free();
+      if (s.kind === "local" && all().some((x) => x.id !== id && x.kind === "local" && x.dir === s.dir && x.role === role)) throw err(409, "this folder is already connected");
+      if (s.role === "footage") unmount(id); else if (role === "footage") mount({ ...s, role });
+    }
+    save(mine().map((x) => x.id === id ? { ...x, name: n, role: role ?? x.role } : x)); if (role && role !== s.role) changed(s); return view(get(id));
+  }
   async function act(a = {}) {
     switch (a.action) {
       case "test": { const r = await probe(a); if (r.confirm) return r; forget(r.id); return { ok: true }; }
       case "add": return add(a);
-      case "rename": return rename(a.id, a.name);
+      case "rename": case "change": return change(a);
       case "remove": return remove(a.id);
       case "move": return moveOut(a.project, a.id);
       case "bring_back": return bringBack(a.project);
       case "backup": return backup(a.id);
-      default: throw err(400, `unknown action ${JSON.stringify(a.action)} (test|add|rename|remove|move|bring_back|backup)`);
+      default: throw err(400, `unknown action ${JSON.stringify(a.action)} (test|add|change|remove|move|bring_back|backup)`);
     }
   }
   return { list, act, add, remove, footage, start, stop, nightly, get job() { return job; }, LIST, CONF };

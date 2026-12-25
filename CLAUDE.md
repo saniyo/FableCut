@@ -2609,7 +2609,7 @@ Drive and S3 need `rclone`. Passwords are kept, obscured, only in `storages/rclo
 the user types them, an agent must not. For SFTP, `test` and `add` first return `{confirm: {id, host, keys}}`: the user
 compares the fingerprints with the server's own and the call is repeated with `hostkey: id` (an agent must not confirm
 it). A server that later shows another key is refused before the password is sent. `FABLECUT_FOOTAGE="Name=/path|…"` adds fixed footage folders.
-`GET /api/storages`; `POST /api/storages {action}`: `test`, `add`, `rename`, `remove`, `move {project, id}`,
+`GET /api/storages`; `POST /api/storages {action}`: `test`, `add`, `change {id, name, role}`, `remove`, `move {project, id}`,
 `bring_back {project}`, `backup {id}`.
 
 ## Voice takes (the prompter, `voice-ui.js`)

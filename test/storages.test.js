@@ -101,6 +101,19 @@ test("a remote one: tested first, its password only in the private file, copies 
   await S.act({ action: "remove", id: s.id }); assert.ok(!fs.readFileSync(S.CONF, "utf8").includes(s.id));
 });
 
+test("another use without typing the password again", opt, async (t) => {
+  const { away, S, id, archive, done } = setup(t, { withRclone: true });
+  const s = await S.act({ action: "add", kind: "smb", role: "backup", address: "\\\\pc\\Video", user: "me", password: "x" });
+  const c = await S.act({ action: "change", id: s.id, role: "archive", name: "Home" }); assert.deepEqual([c.role, c.name], ["archive", "Home"]);
+  assert.equal((await S.act({ action: "rename", id: s.id, name: "Home 2" })).role, "archive", "the name alone keeps the use");
+  await assert.rejects(S.act({ action: "change", id: s.id, role: "nonsense" }), /role is/);
+  archive(); await S.act({ action: "move", project: id, id: s.id }); assert.equal((await done()).state, "done", S.job.error);
+  await assert.rejects(S.act({ action: "change", id: s.id, role: "backup" }), /bring them back/); assert.equal(S.list().storages[0].role, "archive");
+  fs.mkdirSync(path.join(away, "ro")); const l = await S.act({ action: "add", kind: "local", role: "footage", address: path.join(away, "ro") });
+  if (process.getuid() !== 0) { fs.chmodSync(path.join(away, "ro"), 0o555); await assert.rejects(S.act({ action: "change", id: l.id, role: "backup" }), /may not write/); fs.chmodSync(path.join(away, "ro"), 0o755); }
+  assert.equal((await S.act({ action: "change", id: l.id, role: "backup" })).role, "backup");
+});
+
 test("SFTP: the server's key is confirmed once, and only then is the password used", opt, async (t) => {
   const { dir, away, S } = setup(t, { withRclone: true }), a = { kind: "sftp", role: "archive", address: "nas:2222/x", user: "me", password: "s3cret!" }, K = path.join(dir, "storages/keys");
   const calls = () => fs.existsSync(path.join(away, "calls.txt")) ? fs.readFileSync(path.join(away, "calls.txt"), "utf8") : "";
