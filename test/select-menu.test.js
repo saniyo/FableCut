@@ -123,3 +123,9 @@ test("a pick is refused once the select is disabled or its option was removed or
   const g = { tagName: "OPTGROUP", disabled: true }, inG = opt("C", { parentNode: g });
   assert.equal(S.canPick({ ...sel, options: [inG] }, inG), false, "its group was disabled");
 });
+
+test("the list is drawn above every window that holds a select", () => {
+  const css = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "style.css"), "utf8");
+  const z = (sel) => Number(new RegExp("(?:^|\\n)" + sel.replace(/\./g, "\\.") + " \\{[^}]*?z-index: (\\d+)").exec(css)[1]);
+  for (const over of [".pp", ".vo-win"]) assert.ok(z(".fc-select-list") > z(over), over);
+});

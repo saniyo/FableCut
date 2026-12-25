@@ -4573,7 +4573,7 @@ select:focus-visible, .dlv-f select:focus-visible { outline: 2px solid var(--acc
 
 .fc-select-list {
   position: fixed;
-  z-index: 10000;
+  z-index: 10015;   /* above the Projects panel (10003) and the Prompter, under its toast */
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px;
