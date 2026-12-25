@@ -130,10 +130,23 @@ function createPlanner({ dataDir, projects, containers, storages, ffmpeg = "ffmp
   }
   /** A light copy to watch in the panel: phone footage is often HEVC, which not every browser plays. */
   const previews = new Map();
-  function preview(c) {
+  function preview(c, light = false) {
     const out = at(c.id, "preview.mp4"); if (fs.existsSync(out)) return out;
-    if (!previews.has(c.id)) previews.set(c.id, (async () => { fs.mkdirSync(path.join(CLIPS, c.id), { recursive: true }); const t = at(c.id, `${id8()}.part.mp4`); try { await nice(["-v", "error", "-y", "-i", c.files[0], "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=-2:'min(640,ih)',fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", t], { timeout: 600000 }); fs.renameSync(t, out); return out; } finally { fs.rmSync(t, { force: true }); } })().finally(() => previews.delete(c.id)));
+    if (!previews.has(c.id)) previews.set(c.id, (async () => { fs.mkdirSync(path.join(CLIPS, c.id), { recursive: true }); const t = at(c.id, `${id8()}.part.mp4`); try { await nice(["-v", "error", "-y", ...(light ? ["-threads", "3"] : []), "-i", c.files[0], "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=-2:'min(640,ih)',fps=30", "-c:v", "libx264", ...(light ? ["-threads", "3"] : []), "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", t], { timeout: 600000 }); fs.renameSync(t, out); return out; } finally { fs.rmSync(t, { force: true }); } })().finally(() => previews.delete(c.id)));
     return previews.get(c.id);
+  }
+  /** Light copies made ahead, one at a time and gently, so that a click plays at once: first the clips of ideas. */
+  let warming = null, resting = false; const unplayable = new Set();
+  function warm() {
+    return warming ||= (async () => {
+      for (const c of Object.values(st.clips)) try { for (const f of fs.readdirSync(path.join(CLIPS, c.id))) if (f.endsWith(".part.mp4") && !previews.has(c.id)) fs.rmSync(at(c.id, f), { force: true }); } catch { }
+      for (;;) {
+        const wanted = new Set(st.ideas.filter((i) => ["new", "making", "failed"].includes(i.status)).flatMap((i) => i.clips.map((x) => x.id)));
+        const l = free().filter((c) => c.frames && c.use !== "hidden" && !unplayable.has(c.id) && !fs.existsSync(at(c.id, "preview.mp4"))), c = l.find((x) => wanted.has(x.id)) || l[0]; if (!c || resting) return;
+        const d = fs.statfsSync(dataDir); if (d.bavail * d.bsize < 5e9) return;
+        try { await preview(c, true); } catch { unplayable.add(c.id); }
+      }
+    })().catch((e) => log("planner: " + e.message)).finally(() => { warming = null; });
   }
   /** The part of a clip that a draft uses (all of it when it is short) as a file every browser can edit: H.264, steady 30 fps, SDR. */
   async function bring(c, w, out) {
@@ -341,7 +354,7 @@ Write only facts that are visible or that the owner gave: no invented part numbe
   let turning = null, again = false;
   function turn() { if (turning) { again = true; return turning; } return turning = turn1().catch((e) => log("planner: " + e.message)).finally(() => { turning = null; if (again) { again = false; turn(); } }); }
   async function turn1() {
-    await scan(); await takeFrames();
+    await scan(); await takeFrames(); warm();
     if (!(await signedIn())) return;
     const wish = st.rules.some((r) => r.pending);
     for (let i; (i = st.ideas.find((x) => x.status === "making"));) { try { await draft(i); } catch (e) { if (e.code === 401) return; Object.assign(i, { status: "failed", error: line(e.message, 200) }); save(); } }
@@ -356,7 +369,7 @@ Write only facts that are visible or that the owner gave: no invented part numbe
   }
   let timer = null;
   function start(every = 5 * 60000) { setTimeout(turn, 4000).unref(); timer = setInterval(turn, every); timer.unref(); }
-  function stop() { clearInterval(timer); }
+  function stop() { clearInterval(timer); resting = true; }
 
   /* ── speech ── */
   let hearing = false;
@@ -373,7 +386,7 @@ Write only facts that are visible or that the owner gave: no invented part numbe
   }
 
   /* ── reading ── */
-  const card = (c) => ({ id: c.id, name: c.name, sec: c.sec || null, shot: c.shot, topic: c.topic || "", desc: c.desc || "", use: c.use || null, why: c.why || "", private: c.private || "", quality: c.quality || "", by: c.by || null, thumb: !!c.frames });
+  const card = (c) => ({ id: c.id, name: c.name, sec: c.sec || null, shot: c.shot, topic: c.topic || "", desc: c.desc || "", use: c.use || null, why: c.why || "", private: c.private || "", quality: c.quality || "", by: c.by || null, thumb: !!c.frames, wide: c.w > c.h });
   /** Where a project stands on the line. */
   function stage(p) { const m = containers.meta(p.id); return m.posted ? "posted" : p.status === "final" || p.status === "cleaned" ? "final" : m.stage || (p.output.files ? "review" : "draft"); }
   async function view() {
@@ -427,6 +440,6 @@ Write only facts that are visible or that the owner gave: no invented part numbe
     posted(a) { projects.mustExist(a.id); containers.setMeta(a.id, { posted: a.on === false ? null : Date.now() }); changed(); return { id: a.id }; },
   };
   async function act(a = {}) { if (!Object.hasOwn(ACT, a.action)) throw err(400, `unknown action ${JSON.stringify(a.action)} (${Object.keys(ACT).join("|")})`); return ACT[a.action](a); }
-  return { view, act, file, listen, stage, scan, takeFrames, look, propose, draft, build, turn, start, stop, signedIn, get state() { return st; }, save, idle: async () => { while (turning) await turning; } };
+  return { view, act, file, listen, stage, scan, takeFrames, look, propose, draft, build, turn, start, stop, signedIn, get state() { return st; }, save, warm, idle: async () => { while (turning) await turning; await warming; } };
 }
 module.exports = { createPlanner };

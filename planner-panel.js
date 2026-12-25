@@ -13,6 +13,9 @@
   const dur = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min` : `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, "0")}`;
   const many = (n, a) => `${n} ${a}${n === 1 ? "" : "s"}`;
   const img = (c) => c.thumb ? `<img src="/api/planner/file?id=${U(c.id)}&what=thumb" alt="" loading="lazy">` : '<span class="pp-noshot"></span>';
+  /** A picture that plays its clip. */
+  const shot = (c, act, data, more = 0) => `<button type="button" class="pp-th" data-act="${act}" ${data} aria-label="Play ${E(c.role || c.desc || c.name)}">${img(c)}<i>▶</i>${more ? `<em>+${more}</em>` : ""}</button>`;
+  const strip = (l, n, from) => { const x = l.map((c, k) => [c, k]).filter(([c]) => c.thumb).slice(0, n); return `<div class="pp-strip">${x.map(([c, k], j) => shot(c, "nwatch", `${from} data-n="${k}"`, j === x.length - 1 ? l.length - x.length : 0)).join("")}</div>`; };
   const dates = (a, b) => { const x = day(a), y = day(b); return x === y ? x : `${x} to ${y}`; };
   const KINDS = { want: "What I want", never: "Never use", style: "How to edit" };
 
@@ -51,7 +54,7 @@
   }
   function ideaCard(i) {
     const busy = i.status === "making", lost = i.clips.filter((c) => c.gone).length, sec = i.clips.reduce((n, c) => n + (c.sec || 0), 0), shots = i.clips.map((c) => c.shot).filter(Boolean), id = `data-id="${i.id}"`;
-    return `<article class="pp-idea${busy ? " taken" : ""}"><div class="pp-ih"><div class="pp-strip">${i.clips.filter((c) => c.thumb).slice(0, 3).map(img).join("")}</div><div><h3>${E(i.title)}</h3><p>${many(i.clips.length, "clip")} · ${dur(sec)} of footage${shots.length ? " · " + dates(Math.min(...shots), Math.max(...shots)) : ""}</p><p class="why">${E(i.why)}${i.source ? ` Source: <a href="${E(i.source.url)}" target="_blank" rel="noopener noreferrer">${E(i.source.title)}</a>` : ""}</p>
+    return `<article class="pp-idea${busy ? " taken" : ""}"><div class="pp-ih">${strip(i.clips.filter((c) => !c.gone), 3, id)}<div><h3>${E(i.title)}</h3><p>${many(i.clips.length, "clip")} · ${dur(sec)} of footage${shots.length ? " · " + dates(Math.min(...shots), Math.max(...shots)) : ""}</p><p class="why">${E(i.why)}${i.source ? ` Source: <a href="${E(i.source.url)}" target="_blank" rel="noopener noreferrer">${E(i.source.title)}</a>` : ""}</p>
       <div class="pp-shots">${i.have.map((x) => `<span>${E(x)}</span>`).join("")}${i.missing.map((x) => `<span class="no">Missing: ${E(x)}</span>`).join("")}</div></div></div>
       ${i.status === "failed" ? `<div class="pp-warn">The draft didn't work out: ${E(i.error || "")}</div>` : ""}${lost ? `<div class="pp-warn">${many(lost, "clip")} of it ${lost === 1 ? "is" : "are"} used elsewhere or gone now.</div>` : ""}
       ${i.question && !busy ? `<label class="pp-warn pp-q"><span>Needs your answer: ${E(i.question)}</span><input data-key="ans-${i.id}" data-ans="${i.id}" maxlength="600" value="${E(N.ans[i.id] ?? i.answer)}" placeholder="Type the answer, or leave it empty"></label>` : ""}
@@ -70,7 +73,7 @@
     return (film.length ? `<div class="pp-info col"><b>To film</b>${film.flatMap((i) => i.missing.map((m) => `<small>${E(m)} <span class="pp-dim">for “${E(i.title)}”</span></small>`)).join("")}</div>` : "") +
       ([...d.groups].sort((a, b) => order(a) - order(b) || b.clips.length - a.clips.length).map((g) => {
         const x = GROUP[g.use], n = g.clips.length;
-        return `<div class="pp-grp">${x && g.use !== "new" ? '<div class="pp-lock">✕</div>' : `<div class="pp-strip">${g.clips.filter((c) => c.thumb).slice(0, 2).map(img).join("")}</div>`}<div><b>${E(x ? x[0] : g.topic)}</b><small>${many(n, "clip")} · ${x ? x[1] : `${dur(g.sec)} · ${dates(g.from, g.to)}${g.blur ? ` · ${g.blur} need${g.blur === 1 ? "s" : ""} a blur` : ""}`}</small></div><div class="pp-acts">${x ? x[3] : g.ideas ? '<span class="pp-tag ok">In an idea</span>' : '<span class="pp-tag ed">Free</span>'}${btn("ngroup", x ? x[2] : "Show", `data-key2="${E(g.key)}"`, "s")}</div></div>`;
+        return `<div class="pp-grp">${x && g.use !== "new" ? '<div class="pp-lock">✕</div>' : strip(g.clips, 2, `data-key2="${E(g.key)}"`)}<div><b>${E(x ? x[0] : g.topic)}</b><small>${many(n, "clip")} · ${x ? x[1] : `${dur(g.sec)} · ${dates(g.from, g.to)}${g.blur ? ` · ${g.blur} need${g.blur === 1 ? "s" : ""} a blur` : ""}`}</small></div><div class="pp-acts">${x ? x[3] : g.ideas ? '<span class="pp-tag ok">In an idea</span>' : '<span class="pp-tag ed">Free</span>'}${btn("ngroup", x ? x[2] : "Show", `data-key2="${E(g.key)}"`, "s")}</div></div>`;
       }).join("") || '<p class="pp-empty">Every video is used in a project already</p>');
   }
   const stage = (p) => p.posted ? 4 : p.status === "final" || p.status === "cleaned" ? 3 : (p.stage || (p.output.files ? "review" : "draft")) === "review" ? 2 : 1;
@@ -121,8 +124,29 @@
 
   /* ── dialogs ── */
   function clipsDialog(title, sub, l, foot, checked) {
-    ask(`<h2>${title}</h2><p>${sub}</p><div class="pp-clips">${l.map((c) => `<label class="pp-clip"><input type="checkbox" value="${c.id}" ${checked ? "checked" : ""}>${img(c)}<span><b>${E(c.role || c.desc || c.name)}</b><small>${c.sec ? dur(c.sec) + " · " : ""}${day(c.shot)}${c.role && c.desc ? "<br>" + E(c.desc) : ""}${c.why ? "<br>" + E(c.why) : ""}${c.private ? "<br>To blur: " + E(c.private) : ""}</small></span>${btn("nplay", "▶", `data-id="${c.id}" aria-label="Play"`, "s")}</label>`).join("")}</div><video class="pp-video" controls playsinline hidden></video><div class="pp-foot">${foot}</div>`);
+    ask(`<h2>${title}</h2><p>${sub}</p><div class="pp-clips">${l.map((c) => `<label class="pp-clip"><input type="checkbox" value="${c.id}" ${checked ? "checked" : ""}>${shot(c, "nplay", `data-id="${c.id}"`)}<span><b>${E(c.role || c.desc || c.name)}</b><small>${c.sec ? dur(c.sec) + " · " : ""}${day(c.shot)}${c.role && c.desc ? "<br>" + E(c.desc) : ""}${c.why ? "<br>" + E(c.why) : ""}${c.private ? "<br>To blur: " + E(c.private) : ""}</small></span></label>`).join("")}</div><div class="pp-stage" hidden><video controls playsinline></video><span>Preparing the clip…</span></div><div class="pp-foot">${foot}</div>`);
     K.modal.firstChild.classList.add("wide");
+  }
+  /** Put a clip on a stage. The first time the server may need a few seconds to make its light copy. */
+  function screen(box, c, next) {
+    const v = box.querySelector("video"), src = `/api/planner/file?id=${U(c.id)}&what=`;
+    box.hidden = false; box.className = "pp-stage wait" + (c.wide ? " wide" : ""); box.lastChild.textContent = "Preparing the clip…";
+    v.onloadeddata = () => box.classList.remove("wait"); v.onended = next || null;
+    v.onerror = () => { if (v.getAttribute("src")) { box.classList.add("wait"); box.lastChild.textContent = "This clip could not be shown"; } };
+    v.poster = src + "thumb"; v.src = src + "video"; v.play().catch(() => { });
+  }
+  /** Watch clips one after another. */
+  function watch(title, l, n) {
+    ask(`<div class="pp-watch"><div class="pp-stage"><video controls playsinline></video><span></span></div><div class="pp-about"><h2>${title}</h2><p data-num aria-live="polite"></p><p data-about></p><div class="pp-reel">${l.map((c, k) => shot(c, "nstep", `data-to="${k}"`)).join("")}</div><div class="pp-foot">${btn("nstep", "Previous", 'data-by="-1"')}${btn("nstep", "Next", 'data-by="1"')}${btn("shut", "Close")}</div></div></div>`);
+    K.modal.firstChild.classList.add("watch"); N.reel = { l, n: 0 }; step(n);
+  }
+  function step(n) {
+    const { l } = N.reel, c = l[n], m = K.modal; if (!c || !m.querySelector(".pp-watch")) return; N.reel.n = n;
+    m.querySelector("[data-num]").textContent = [`Clip ${n + 1} of ${l.length}`, c.sec ? dur(c.sec) : "", day(c.shot)].filter(Boolean).join(" · ");
+    m.querySelector("[data-about]").textContent = [c.role, c.desc, c.private ? "To blur: " + c.private : ""].filter(Boolean).join(". ");
+    m.querySelectorAll(".pp-reel button").forEach((b, k) => { b.setAttribute("aria-current", k === n); if (k === n) b.scrollIntoView({ block: "nearest", inline: "nearest" }); });
+    for (const [by, off] of [[-1, n === 0], [1, n === l.length - 1]]) m.querySelector(`[data-by="${by}"]`).disabled = off;
+    screen(m.querySelector(".pp-stage"), c, () => step(N.reel.n + 1));
   }
   const chosen = () => [...K.modal.querySelectorAll(".pp-clip input:checked")].map((x) => x.value);
   function ruleDialog(r) { ask(`<h2>Rule</h2><label class="pp-f"><span>Text</span><textarea data-rule rows="5" maxlength="1200" autofocus>${E(r.text)}</textarea></label><label class="pp-f"><span>Kind</span><select data-rkind>${Object.entries(KINDS).map(([k, v]) => `<option value="${k}" ${r.kind === k ? "selected" : ""}>${v}</option>`).join("")}</select></label><div class="pp-foot">${btn("nunrule", "Remove", `data-id="${r.id}"`)}${btn("shut", "Cancel")}${btn("nsaverule", "Save", `data-id="${r.id}"`, "pri")}</div>`); }
@@ -176,7 +200,9 @@
     nkeep: async (b) => { if (await post("clips", { id: b.dataset.id, keep: chosen() })) { shut(); await K.load(); } },
     ngroup: (b) => { const g = N.d.groups.find((x) => x.key === b.dataset.key2); if (!g) return; const x = GROUP[g.use]; clipsDialog(E(x ? x[0] : g.topic), "Tick clips, then choose where they belong", g.clips, btn("shut", "Close") + [["hidden", "Hide"], ["held", "Hold back"], ["ok", "Use"]].filter(([k]) => k !== g.use).map(([k, t]) => btn("nuse", t, `data-use="${k}"`, k === "ok" ? "pri" : "")).join("")); },
     nuse: async (b) => { const clips = chosen(); if (!clips.length) { toast("Tick some clips first"); return; } if (await post("use", { clips, use: b.dataset.use })) { shut(); await K.load(); } },
-    nplay: (b) => { const v = K.modal.querySelector("video"); v.hidden = false; v.poster = `/api/planner/file?id=${U(b.dataset.id)}&what=thumb`; b.textContent = "…"; v.onloadeddata = () => { b.textContent = "▶"; }; v.onerror = () => { b.textContent = "▶"; if (v.getAttribute("src")) toast("This clip could not be shown"); }; v.src = `/api/planner/file?id=${U(b.dataset.id)}&what=video`; v.play().catch(() => { }); v.scrollIntoView({ block: "nearest" }); },
+    nplay: (b) => { const id = b.dataset.id, c = [...N.d.groups.flatMap((g) => g.clips), ...N.d.ideas.flatMap((i) => i.clips)].find((x) => x.id === id) || { id }, box = K.modal.querySelector(".pp-stage"); screen(box, c); box.scrollIntoView({ block: "nearest" }); },
+    nwatch: (b) => { const i = N.d.ideas.find((x) => x.id === b.dataset.id), g = !i && N.d.groups.find((x) => x.key === b.dataset.key2); if (i) watch(E(i.title), i.clips.filter((c) => !c.gone), +b.dataset.n); else if (g) watch(E(GROUP[g.use]?.[0] || g.topic), g.clips, +b.dataset.n); },
+    nstep: (b) => step(b.dataset.to ? +b.dataset.to : N.reel.n + +b.dataset.by),
     nnotes: (b) => { const p = K.of(b.dataset.id); ask(`<h2>${E(p.name)}</h2><p class="pp-notes">${E(p.notes)}</p><div class="pp-foot">${btn("shut", "Close")}</div>`); },
     nstage: async (b) => { if (await post("stage", { id: b.dataset.id, stage: b.dataset.to })) await K.load(); },
     nposted: async (b) => { if (await post("posted", { id: b.dataset.id, on: !b.dataset.off })) await K.load(); },
@@ -196,11 +222,12 @@
     sdomove: async (b) => { const id = K.modal.querySelector("[name=ppto]:checked").value; if (await store("move", { project: b.dataset.id, id })) { shut(); await K.load(); } },
     sback: async (b) => { if (await store("bring_back", { project: b.dataset.id })) await K.load(); },
   });
-  K.calm.push("ntab", "ntype", "ncancel", "nplay", "nnotes", "nno", "nclips", "ngroup", "nrule", "nmic", "sadd", "skind", "sset", "smove");
+  K.calm.push("nwatch", "nstep", "ntab", "ntype", "ncancel", "nplay", "nnotes", "nno", "nclips", "ngroup", "nrule", "nmic", "sadd", "skind", "sset", "smove");
   K.root.addEventListener("input", (e) => { const t = e.target; if (t.dataset.key === "speak") N.sp.text = t.value; else if (t.dataset.ans) N.ans[t.dataset.ans] = t.value; });
   K.root.addEventListener("change", async (e) => { const t = e.target; if (t.dataset.key === "kind") N.sp.kind = t.value; else if (t.dataset.set) { if (await post("set", { [t.dataset.set]: t.value })) await K.load(); } else if (t.dataset.ans && await post("answer", { id: t.dataset.ans, text: t.value })) { delete N.ans[t.dataset.ans]; K.changed(); } });
   K.root.addEventListener("toggle", (e) => { if ("later" in (e.target.dataset || {})) N.later = e.target.open; }, true);
 
+  K.key = (e) => { const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!by || !K.modal.querySelector(".pp-watch") || e.target.tagName === "VIDEO") return false; step(N.reel.n + by); return true; };
   K.views.next = view; K.wide.push("next"); K.diskTop = disk; K.archActs = archActs;
   K.closed = () => { if (N.rec) { N.drop = true; N.rec.stop(); } };
   let poll = 0;

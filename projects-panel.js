@@ -282,6 +282,7 @@
     else if ((e.ctrlKey || e.metaKey) && /^[oO]$/.test(e.key)) { e.preventDefault(); close(); }
     else if ((e.ctrlKey || e.metaKey) && /^[sS]$/.test(e.key)) { e.preventDefault(); if (!e.repeat) saveVersionNow().then(load); }
     else if (e.key === "Enter" && !modal.hidden && e.target.matches?.("input[data-name]")) { e.preventDefault(); modal.querySelector('[data-act="create"]')?.click(); }
+    else if (kit.key?.(e)) e.preventDefault();
     else if (e.key === "Tab") {                            // the focus stays inside
       const box = modal.hidden ? q(".pp-drawer") : modal, l = [...box.querySelectorAll("button,input,select,textarea,summary,a[href],video")].filter((x) => !x.disabled && x.offsetParent);
       if (!l.length) return; const a = document.activeElement, i = l.indexOf(a);

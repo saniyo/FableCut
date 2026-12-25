@@ -55,7 +55,7 @@ test("free footage: copies count once, used files are left out, renamed ones sta
   const one = v.groups[0].clips.find((c) => c.name === "one.mp4");
   assert.equal(Math.round(one.sec), 3);
   assert.ok(fs.statSync(planner.file(one.id, "thumb")).size > 0);
-  const light = await planner.file(one.id, "video"); assert.match(light, /preview\.mp4$/); assert.ok(fs.statSync(light).size > 0);
+  await planner.warm(); assert.ok(fs.existsSync(path.join(dir, "planner/clips", one.id, "preview.mp4")), "made ahead"); const light = await planner.file(one.id, "video"); assert.match(light, /preview\.mp4$/); assert.ok(fs.statSync(light).size > 0);
   assert.throws(() => planner.file("../../../etc/passwd", "video"), /no such clip/);
   fs.renameSync(path.join(src, "sub/two.mp4"), path.join(src, "sub/renamed.mp4"));
   fs.copyFileSync(path.join(src, "one.mp4"), path.join(dir, "projects", projects.activeId(), "input", "another name.mp4"));

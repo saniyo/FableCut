@@ -5127,7 +5127,7 @@ input[type=number]:hover::-webkit-inner-spin-button { opacity: .8; }
 .pp-table th { color: var(--ppdim); font-weight: 500; font-size: 13px; text-align: right; padding: 6px 8px; }
 .pp-table td { padding: 10px 8px; border-top: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; }
 .pp-table :is(th, td):first-child { text-align: left; padding-left: 0; overflow-wrap: anywhere; }
-.pp-modal { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .62); padding: 16px; }
+.pp-modal { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; background: rgba(0, 0, 0, .62); padding: 16px; }
 .pp-dlg { width: min(520px, 100%); max-height: 94vh; overflow: auto; background: var(--panel); border: 1px solid #3c3c48; border-radius: 14px; padding: 20px; box-shadow: 0 24px 80px #000; outline: none; }
 .pp-dlg h2 { margin-bottom: 4px; font-size: 18px; overflow-wrap: anywhere; }
 .pp-dlg > p { margin-bottom: 14px; color: var(--ppdim); }
@@ -5246,13 +5246,40 @@ body.pp-on #toast { z-index: 10020; }
 .pp-foot [data-said] { margin-right: auto; align-self: center; }
 .pp-reasons { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .pp-clips { max-height: 52vh; overflow: auto; }
-.pp-clip { display: grid; grid-template-columns: auto auto 1fr auto; gap: 11px; align-items: center; border-top: 1px solid var(--border); padding: 8px 4px; cursor: pointer; }
+.pp-clip { display: grid; grid-template-columns: auto auto 1fr; gap: 11px; align-items: center; border-top: 1px solid var(--border); padding: 8px 4px; cursor: pointer; }
 .pp-clip input { width: 17px; height: 17px; accent-color: var(--accent); }
 .pp-clip :is(img, .pp-noshot) { width: 44px; height: 78px; object-fit: cover; border-radius: 5px; background: #000; }
 .pp-clip b { font-weight: 600; overflow-wrap: anywhere; }
 .pp-clip small { display: block; color: var(--ppdim); overflow-wrap: anywhere; }
 .pp-notes { white-space: pre-line; color: var(--text) !important; }
+.pp-th { position: relative; display: block; flex: none; padding: 0; border: 0; border-radius: 7px; background: none; overflow: hidden; cursor: pointer; }
+.pp-th i { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px; border-radius: 50%; display: grid; place-items: center; background: rgba(0, 0, 0, .55); color: #fff; font: 11px/1 sans-serif; padding-left: 2px; }
+.pp-th:is(:hover, :focus-visible) i { background: var(--accent); }
+.pp-th em { position: absolute; right: 4px; bottom: 4px; padding: 1px 6px; border-radius: 9px; background: rgba(0, 0, 0, .7); color: #fff; font: 600 11.5px/1.5 sans-serif; }
+.pp-stage { position: relative; background: #000; border-radius: 10px; overflow: hidden; height: min(70vh, 660px); aspect-ratio: 9 / 16; margin: 0 auto; }
+.pp-stage.wide { height: auto; width: 100%; aspect-ratio: 16 / 9; }
+.pp-stage video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pp-stage span { display: none; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 6px 13px; border-radius: 16px; background: rgba(0, 0, 0, .75); white-space: nowrap; pointer-events: none; }
+.pp-stage.wait span { display: block; }
+.pp-stage[hidden] { display: none; }
+.pp-clips + .pp-stage { margin-top: 12px; height: 42vh; }
+.pp-clips + .pp-stage.wide { height: auto; width: min(100%, 74vh); }
+.pp-clips:has(+ .pp-stage:not([hidden])) { max-height: 28vh; }
+.pp-dlg.watch { width: min(860px, 100%); }
+.pp-watch { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; }
+.pp-watch:has(.pp-stage.wide) { grid-template-columns: 1fr; }
+.pp-about { min-width: 0; display: flex; flex-direction: column; }
+.pp-about p { color: var(--ppdim); margin-top: 4px; overflow-wrap: anywhere; }
+.pp-about [data-about] { color: var(--text); min-height: 40px; }
+.pp-reel { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; overflow: auto; max-height: 40vh; }
+.pp-reel .pp-th { border: 2px solid transparent; }
+.pp-reel .pp-th[aria-current=true] { border-color: var(--accent); }
+.pp-reel .pp-th :is(img, .pp-noshot) { width: 50px; height: 89px; object-fit: cover; display: block; background: #000; }
+.pp-about .pp-foot { margin-top: auto; }
 @media (max-width: 760px) {
+  .pp-watch { grid-template-columns: 1fr; gap: 12px; }
+  .pp-stage { height: min(56vh, 560px); max-width: 100%; }
+  .pp-reel { flex-wrap: nowrap; }
   .pp-drawer { width: 100%; flex-direction: column; overflow: auto; background: var(--well); }
   .pp-nav { width: 100%; border: 0; display: block; overflow: visible; flex: none; }
   .pp-new { width: 100%; }
