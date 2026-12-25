@@ -83,14 +83,14 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
   let has = null;
   const hasRclone = () => { if (!has) has = (() => { try { const r = spawnSync(rclone, ["version"], { encoding: "utf8", timeout: 8000 }); return r.status === 0 ? (/v[\d.]+/.exec(r.stdout) || ["yes"])[0] : null; } catch { return null; } })(); return has; };
 
-  const tidy = (e) => (e.split("\n").map((l) => l.replace(/^\d{4}\/\S+ \S+ /, "").replace(/^(ERROR|NOTICE|CRITICAL|Failed to)\s*:?\s*/i, "").trim()).filter(Boolean).pop() || "no answer").slice(0, 240);
-  function run(args, { input = null, conf = CONF, timeout = 0 } = {}) {
+  const tidy = (e) => /\b401\b|unauthorized|unable to authenticate|logon.?failure|bad username or/i.test(e) ? "the user or the password is wrong" : (e.split("\n").map((l) => l.replace(/^\d{4}\/\S+ \S+ /, "").replace(/^(ERROR|NOTICE|CRITICAL|Failed to)\s*:?\s*/i, "").trim()).filter(Boolean).pop() || "no answer").slice(0, 240);
+  function run(args, { input = null, conf = CONF, timeout = 0, said = false } = {}) {
     return new Promise((ok, no) => {
       const p = spawn(rclone, ["--config", conf, ...args], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let o = "", e = ""; const t = timeout && setTimeout(() => { p.kill("SIGKILL"); no(new Error("the storage did not answer in time")); }, timeout);
       p.stdout.on("data", (d) => o += d); p.stderr.on("data", (d) => e = (e + d).slice(-4000)); p.stdin.on("error", () => { }); p.stdin.end(input ?? undefined);
       p.on("error", (x) => { clearTimeout(t); no(x.code === "ENOENT" ? err(409, "rclone isn't installed on this server") : x); });
-      p.on("exit", (c) => { clearTimeout(t); c === 0 ? ok(o) : no(new Error(tidy(e))); });
+      p.on("exit", (c) => { clearTimeout(t); c === 0 ? ok(said ? o + e : o) : no(new Error(tidy(e))); });
     });
   }
   const at = (s, sub = "") => `${s.id}:${[s.dir, sub].filter(Boolean).join("/")}`;
@@ -198,7 +198,14 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
   }
   async function check(s, from, sub) {
     if (s.kind === "local") return sameLocal(from, path.join(s.dir, FOLDER, sub), LEFT_OUT);
-    await run(["check", from, at(s, `${FOLDER}/${sub}`), "--one-way", "--copy-links", ...FILTER]);
+    await sameRemote(s, from, at(s, `${FOLDER}/${sub}`), FILTER);
+  }
+  /** Compared by contents. A storage without checksums (a Windows share, some WebDAV servers) is read back. */
+  async function sameRemote(s, a, b, more = []) {
+    let sums = []; try { sums = JSON.parse(await run(["backend", "features", at(s)], { timeout: 40000 })).Hashes || []; } catch { }
+    const l = ["check", a, b, "--one-way", "--copy-links", ...more];
+    if (sums.some((h) => ["md5", "sha1", "sha256"].includes(h)) && !/could not be checked/.test(await run(l, { said: true }))) return;
+    await run([...l, "--download"]);
   }
   function begin(kind, storage, id, fn) {
     if (job && job.state === "running") throw err(409, "wait: other files are being copied");
@@ -232,7 +239,7 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
       for (const [i, d] of ["input", "output"].entries()) {
         const step = (x) => { j.part = (i + Math.min(1, x)) / 2; };
         if (s.kind === "local") { const from = path.join(s.dir, FOLDER, m.dir, d); if (fs.existsSync(from)) { await copyLocal(from, path.join(tmp, d)); await sameLocal(from, path.join(tmp, d)); } step(1); }
-        else if (m.files.some((f) => f.startsWith(d + "/"))) await copyRemote([at(s, `${FOLDER}/${m.dir}/${d}`), path.join(tmp, d)], step);
+        else if (m.files.some((f) => f.startsWith(d + "/"))) { const from = at(s, `${FOLDER}/${m.dir}/${d}`); await copyRemote([from, path.join(tmp, d)], step); await sameRemote(s, from, path.join(tmp, d)); }
       }
       const lost = m.files.filter((f) => !fs.existsSync(path.join(tmp, f))); if (lost.length) { fs.rmSync(tmp, { recursive: true, force: true }); throw new Error(`${lost.length} file${lost.length === 1 ? " is" : "s are"} missing on ${s.name}: ${lost[0]}`); }
       for (const d of ["input", "output"]) { const to = path.join(home, d); fs.mkdirSync(path.join(tmp, d), { recursive: true }); fs.rmSync(to, { recursive: true, force: true }); fs.renameSync(path.join(tmp, d), to); }

@@ -96,6 +96,7 @@ test("a remote one: tested first, its password only in the private file, copies 
   await S.act({ action: "move", project: id, id: s.id }); assert.equal((await done()).state, "done", S.job.error);
   await S.act({ action: "bring_back", project: id }); assert.equal((await done()).state, "done", S.job.error);
   assert.equal(fs.readFileSync(home("input/a.mp4"), "utf8"), "FOOTAGE");
+  assert.match(fs.readFileSync(path.join(away, "calls.txt"), "utf8"), /"check".*"--download"/, "without checksums the files are read back and compared");
   await S.act({ action: "remove", id: s.id }); assert.ok(!fs.readFileSync(S.CONF, "utf8").includes(s.id));
 });
 

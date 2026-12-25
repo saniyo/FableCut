@@ -2602,7 +2602,7 @@ publishes or deletes.
 - State: `planner/state.json`, `planner/clips/<id>/` (thumb, sheet, preview).
 
 **Storages** (Projects panel → Storage → **+ Add storage**): `footage` (read only), `archive` (an archived project's
-input and output move there after they are copied and compared; the local files then wait in the trash; **Bring back**
+input and output move there after they are copied and compared by contents (a storage without checksums, like SMB, is read back in full); the local files then wait in the trash; **Bring back**
 returns them, and until then the project can't be opened), `backup` (a copy of every project each night at 4 and on
 request). Folders under `FABLECUT_STORAGE_ROOTS` work as they are; shared folders (SMB), SFTP, WebDAV / Nextcloud, Google
 Drive and S3 need `rclone`. Passwords are kept, obscured, only in `storages/rclone.conf` (mode 600) and never returned:
