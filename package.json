@@ -8,6 +8,7 @@
   },
   "files": [
     "*.js",
+    "planner-hear.py",
     "index.html",
     "style.css",
     "compact.css",

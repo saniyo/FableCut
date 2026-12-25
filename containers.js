@@ -128,12 +128,19 @@ function createContainers({ projects, dataDir, projectFile, libraryDir, inboxDir
     link(act);
   }
   // projects.js calls these
-  projects.hooks.beforeOpen = () => { if (!enabled()) return; const why = busy() || (runningJob() && "input files are being cleaned"); if (why) throw err(409, `wait: ${why}, then open another project`); };
+  projects.hooks.beforeOpen = (id) => { if (!enabled()) return; if (meta(id).stored) throw err(409, "the files of this project are on another storage: bring them back first"); const why = busy() || (runningJob() && "input files are being cleaned"); if (why) throw err(409, `wait: ${why}, then open another project`); };
   projects.hooks.opened = (id) => { if (enabled()) link(id); };
   projects.hooks.added = (id) => { if (enabled()) make(id); };
   projects.hooks.copied = (from, to) => { if (enabled()) shareAll(part(from, "input"), part(to, "input")); };
   projects.hooks.template = (source, to, doc) => { if (enabled() && source && fs.existsSync(part(source, "input"))) shareRefs(doc, part(source, "input"), part(to, "input")); };
   projects.hooks.remove = (id) => { if (!enabled()) return false; fs.mkdirSync(TRASH, { recursive: true }); const to = path.join(TRASH, `${stampNow()}-${id}`); fs.renameSync(home(id), to); writeJSON(path.join(to, "deleted.json"), { id, at: Date.now() }); return true; };
+  /** Some of a project's folders into the trash of deleted things, once another storage holds a compared copy (storages.js). */
+  function setAside(id, parts) {
+    const to = path.join(TRASH, `${stampNow()}-${id}`), files = parts.flatMap((p) => walk(part(id, p)).filter((f) => !f.missing).map((f) => ({ ...f, rel: `${p}/${f.rel}` })));
+    fs.mkdirSync(to, { recursive: true }); writeJSON(path.join(to, "deleted.json"), { id, at: Date.now(), stored: true });
+    for (const p of parts) if (lstat(part(id, p))) fs.renameSync(part(id, p), path.join(to, p));
+    make(id); return { bytes: files.reduce((n, f) => n + f.size, 0), files: files.map((f) => f.rel) };
+  }
   const runningJob = () => [...jobs.values()].some((j) => j.state === "running");
 
   /* ── reading ── */
@@ -145,7 +152,7 @@ function createContainers({ projects, dataDir, projectFile, libraryDir, inboxDir
     const j = jobs.get(id);
     return { input: { files: input.length, bytes: sum(input), linked: input.filter((f) => f.link).length }, output: { files: out.length, bytes: sum(out) }, final,
       cleaned: m.cleaned || null, canRestore: !!(m.cleaned && trashOf(id).length), cleanable: canClean(id),
-      status: m.cleaned ? "cleaned" : final ? "final" : "editing", inbox: m.inbox || null, job: j || null, trash: trashOf(id).reduce((n, t) => n + (t.bytes || 0), 0) };
+      status: m.cleaned ? "cleaned" : final ? "final" : "editing", inbox: m.inbox || null, stored: m.stored ? { storage: m.stored.storage, at: m.stored.at, bytes: m.stored.bytes } : null, stage: m.stage || null, posted: m.posted || null, job: j || null, trash: trashOf(id).reduce((n, t) => n + (t.bytes || 0), 0) };
   }
   function deleted() {
     let l = []; try { l = fs.readdirSync(TRASH); } catch { }
@@ -164,7 +171,7 @@ function createContainers({ projects, dataDir, projectFile, libraryDir, inboxDir
     const l = projects.list({ archived: "all" });
     const all = l.projects.map((p) => ({ ...p, ...brief(p.id) })), gone = deleted();
     return { enabled: true, active: l.active, projects: all, disk, inbox: inbox(), trashDays,
-      trash: { bytes: all.reduce((n, p) => n + p.trash, 0) + gone.reduce((n, d) => n + d.bytes, 0), deleted: gone.length } };
+      trash: { bytes: all.reduce((n, p) => n + p.trash, 0) + gone.reduce((n, d) => n + d.bytes, 0), deleted: gone.filter((d) => !d.stored).length } };
   }
   /** Fonts from library/fonts that the project's titles use; copies are kept in the project. */
   function fonts(id, doc) {
@@ -357,6 +364,6 @@ function createContainers({ projects, dataDir, projectFile, libraryDir, inboxDir
       default: throw err(400, `unknown action ${JSON.stringify(a.action)} (final|clean|take_back|empty_trash|archive|from_inbox)`);
     }
   }
-  return { enabled, enable, link, list, detail, fileOf, act, clean, takeBack, purge, archive, fromInbox, markFinal, importCopy, cleanable, brief, jobs };
+  return { enabled, enable, link, list, detail, fileOf, act, clean, takeBack, purge, archive, fromInbox, markFinal, importCopy, cleanable, brief, jobs, meta, setMeta, setAside };
 }
 module.exports = { createContainers, walk, clipsOf, srcRel, TRASH_DAYS };

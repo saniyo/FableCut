@@ -1809,6 +1809,7 @@ function listenSSE() {
     else if (projectsOpen() && !pj.busy) pjLoad();
     self.FableCutProjects?.changed();   // TSG
   });
+  es.addEventListener("planner", () => self.FableCutProjects?.changed());   // TSG: ideas, footage, storages
   es.addEventListener("export", (e) => {
     noteActivity();
     try { runExportJob(JSON.parse(e.data)); } catch { }

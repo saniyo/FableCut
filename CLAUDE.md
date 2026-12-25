@@ -2574,6 +2574,42 @@ folders**: go on using `/media/…` srcs and `exports/` as always, and the files
 - A cleaned project (`cleaned` set) plays from small previews. A render of it has preview quality, and
   `fablecut_export` says so in its notes: take the files back first, or ask for the footage.
 
+## Future projects and storages (`planner.js`, `storages.js`, `planner-panel.js`)
+
+With `FABLECUT_PLANNER=1` (and containers on) the Projects panel has **Future projects**: footage that no project
+uses yet, video ideas made from it, and a production line from idea to posted. Nothing there renders, marks a final,
+publishes or deletes.
+
+- **Footage** is every video in the storages used for footage. It is only read. Exact copies count once (size, first
+  and last megabyte); a video is taken as used when a project has the same content or file name in its input, or names
+  it in `meta.json` → `sources` (footage it was cut from under other names).
+- **The agent** is the Claude Code command line (`FABLECUT_AGENT`, default `claude`), signed in once by the user on the
+  server. It runs with `--restricted`, no MCP servers, in `planner/run/`, which holds only the frames of that run; its
+  tools are Read there and, when “Look for reasons in the news” is on, web search. Its answers are JSON, checked
+  against the real clips. After a failure it waits an hour or for **Look again**.
+- **Clips** are sorted `ok` / `held` (may show what a rule keeps secret) / `hidden` (never described) / `unsure`. What
+  the user chooses is final. `by: "glance"` is a first sorting made elsewhere: it is refined, but what it held or hid
+  only the user lets go.
+- **Rules** are `want` (also a request: one idea is made for it at once), `never` (wins over everything) and `style`.
+- **A draft** is a new project in stage `review`, not opened: shots on V1, blurred masked copies on V2, one text plate at
+  a time on V3, H.264 30 fps copies of the clips (of a clip over 40 s only the used part), and what to check in its notes.
+- **Speech**: `FABLECUT_HEAR="command|arg|…"` gets a 16 kHz WAV as its last argument and prints the text
+  (`planner-hear.py`). `FABLECUT_PLANNER_FONT` is the font of the drafts' text.
+- `GET /api/planner` is everything the tab shows. `POST /api/planner {action}`: `rule {text, kind, id?}`, `unrule`,
+  `set {look, ideas, news, draft, perDay, lookModel, thinkModel}`, `again`, `pick {id, variant}`, `answer {id, text}`,
+  `clips {id, keep}`, `make {id, variant?, answer?}`, `later`, `back`, `no {id, reason}`, `use {clips, use}`,
+  `stage {id, stage}`, `posted {id, on}`. `make`, `no`, `posted` and rules are the user's: call them only when asked.
+- State: `planner/state.json`, `planner/clips/<id>/` (thumb, sheet, preview).
+
+**Storages** (Projects panel → Storage → **+ Add storage**): `footage` (read only), `archive` (an archived project's
+input and output move there after they are copied and compared; the local files then wait in the trash; **Bring back**
+returns them, and until then the project can't be opened), `backup` (a copy of every project each night at 4 and on
+request). Folders under `FABLECUT_STORAGE_ROOTS` work as they are; shared folders (SMB), SFTP, WebDAV / Nextcloud, Google
+Drive and S3 need `rclone`. Passwords are kept, obscured, only in `storages/rclone.conf` (mode 600) and never returned:
+the user types them, an agent must not. `FABLECUT_FOOTAGE="Name=/path|…"` adds fixed footage folders.
+`GET /api/storages`; `POST /api/storages {action}`: `test`, `add`, `rename`, `remove`, `move {project, id}`,
+`bring_back {project}`, `backup {id}`.
+
 ## Voice takes (the prompter, `voice-ui.js`)
 
 The user records a voice-over in the editor: a floating **● REC** pill opens the Prompter window,

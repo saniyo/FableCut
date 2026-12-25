@@ -73,6 +73,8 @@ const { createTranscripts } = require("./transcripts");
 const Delivery = require("./delivery");
 const { createProjects } = require("./projects");
 const { createContainers, TRASH_DAYS } = require("./containers");
+const { createStorages } = require("./storages");
+const { createPlanner } = require("./planner");
 const { createHistory } = require("./history");
 
 /* Static app files are served from the install dir; everything the user creates
@@ -133,6 +135,10 @@ if (process.env.FABLECUT_CONTAINERS === "1" || containers.enabled()) {
   const purge = () => { try { const r = containers.purge(); if (r.bytes) console.log(`  trash: ${(r.bytes / 1e6).toFixed(0)} MB older than ${TRASH_DAYS} days removed`); } catch (e) { console.warn("trash:", e.message); } };
   purge(); setInterval(purge, 3600000).unref();
 }
+/* TSG: storages (storages.js) and the planner: what to make next, from footage no project uses yet (planner.js) */
+const storages = createStorages({ dataDir: DATA_DIR, containers, projects, log: (m) => console.warn("  " + m), changed: () => { broadcast("planner"); if (planner) planner.turn(); } });
+const planner = process.env.FABLECUT_PLANNER === "1" && containers.enabled()
+  ? createPlanner({ dataDir: DATA_DIR, projects, containers, storages, log: (m) => console.warn("  " + m), changed: () => broadcast("planner") }) : null;
 const history = createHistory({ projects, autoMinutes: Number(process.env.FABLECUT_AUTO_VERSION_MIN) || 10 });
 /* project.json that can't be read at startup (a crash mid-write by another tool, a
    bad hand edit): keep it aside and put back the newest good copy. */
@@ -918,6 +924,22 @@ const server = http.createServer(async (req, res) => {
       if (url.searchParams.get("download")) res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(f))}`);
       serveFile(req, res, f);
     } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 404, { error: e.message }); }
+    return;
+  }
+  /* API (TSG): storages and the planner. GET lists, POST {action, …} does (storages.js, planner.js).
+     POST /api/planner/hear takes a recording and answers {text}; GET /api/planner/file?id=&what=thumb|sheet|video
+     is a clip's picture or the footage itself. A change in either arrives as SSE event "planner". */
+  if (p === "/api/storages" || p === "/api/planner" || p === "/api/planner/hear" || p === "/api/planner/file") {
+    try {
+      if (!containers.enabled()) throw Object.assign(new Error("projects don't have their own folders on this server"), { code: 409 });
+      if (p === "/api/storages") sendJSON(res, 200, req.method === "POST" ? await storages.act(JSON.parse((await readBody(req)).toString("utf8") || "{}")) : storages.list());
+      else if (!planner) sendJSON(res, 200, { enabled: false });
+      else if (p === "/api/planner/hear" && req.method === "POST") {
+        if (+req.headers["content-length"] > 40e6) { sendJSON(res, 413, { error: "the recording is too long" }); return; }
+        sendJSON(res, 200, await planner.listen(await readBody(req)));
+      } else if (p === "/api/planner/file") serveFile(req, res, await planner.file(url.searchParams.get("id") || "", url.searchParams.get("what") || "thumb"));
+      else sendJSON(res, 200, req.method === "POST" ? await planner.act(JSON.parse((await readBody(req)).toString("utf8") || "{}")) : { enabled: true, ...(await planner.view()) });
+    } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
   /* API: versions (history.js) — GET ?project= lists them (default: the open project);
@@ -2049,6 +2071,8 @@ server.listen(PORT, HOST, () => {
   for (const issue of enc.issues || []) console.log(`     ⚠ ${issue}`);
   console.log("");
   startExportSweep();
+  if (containers.enabled()) { storages.start(); setInterval(() => storages.nightly(), 600000).unref(); }
+  planner?.start();
 });
 
 let shuttingDown = false;
@@ -2058,6 +2082,7 @@ function shutdown() {
   stopExportSweep();
   for (const id of [...exportSessions.keys()]) cleanupExport(id);
   exportJobs.shutdown();
+  planner?.stop(); storages.stop();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref?.();
 }

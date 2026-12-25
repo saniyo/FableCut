@@ -23,6 +23,10 @@
     type: '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M5 6h14M12 6v13M9 19h6"/>',
     file: '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M6 3h8l4 4v14H6zM14 3v4h4"/>',
   };
+  Object.assign(I, {
+    spark: '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
+    stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
+  });
   const ico = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
   const size = (b) => b >= 1e9 ? (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + " MB" : b > 0 ? Math.max(0.1, b / 1e6).toFixed(1) + " MB" : "0 MB";
   const when = (t) => { const d = new Date(t); return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + ", " + d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); };
@@ -35,12 +39,13 @@
   const of = (id) => (S.list?.projects || []).find((p) => p.id === id);
   const cur = () => of(S.list?.active);
 
-  async function api(url, body) {
+  /** raw: prose that is escaped wherever it is shown, so its quotes stay (planner-panel.js). */
+  async function api(url, body, raw = false) {
     try {
       const r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store" });
       const o = await r.json().catch(() => ({}));
       if (!r.ok) { toast(o.error || `Request failed (${r.status})`); return null; }
-      return FableCutGuard.clean(o);
+      return raw ? o : FableCutGuard.clean(o);
     } catch { toast("The editor server did not answer"); return null; }
   }
   const post = (action, o = {}) => api("/api/containers", { action, ...o });
@@ -52,7 +57,7 @@
   <aside class="pp-drawer" role="dialog" aria-modal="true" aria-label="Projects" tabindex="-1">
     <nav class="pp-nav"><div class="pp-brand">Projects<button type="button" class="pp-x" data-act="close" aria-label="Close">✕</button></div>
       <button type="button" class="pp-new" data-act="new">+ New project</button>
-      ${[["this", "film", "This project"], ["all", "grid", "Open project"], ["hist", "clock", "History"], ["arch", "box", "Archive"], ["disk", "disk", "Storage"]].map(([v, i, t]) => `<button type="button" class="pp-item" data-view="${v}">${ico(i)}${t}<em></em></button>`).join("")}
+      ${[["this", "film", "This project"], ["all", "grid", "Open project"], ["next", "spark", "Future projects"], ["hist", "clock", "History"], ["arch", "box", "Archive"], ["disk", "disk", "Storage"]].map(([v, i, t]) => `<button type="button" class="pp-item" data-view="${v}"${v === "next" ? " hidden" : ""}>${ico(i)}${t}<em></em></button>`).join("")}
       <button type="button" class="pp-more" data-act="more">More options: templates, tags, backup</button>
       <div class="pp-disk"></div></nav>
     <section class="pp-pane"><div class="pp-top"></div><div class="pp-scroll"></div></section>
@@ -63,13 +68,16 @@
   function head(h, sub, right = "") { const html = `<div class="pp-grow"><h1>${h}</h1><p>${sub}</p></div>${right}`; if (top.dataset.html !== html) { top.innerHTML = html; top.dataset.html = html; } }
   function put(html) { if (body.dataset.html === html) return; const y = body.scrollTop; body.innerHTML = html; body.dataset.html = html; body.scrollTop = y; }
 
+  /** What planner-panel.js plugs in: views, what they load, their buttons, and pieces of Storage and Archive. */
+  const kit = { S, E, U, btn, api, size, day, when, files, ask, ico, root, body, modal, head, put, of, views: {}, wide: [], loaders: [], badges: [], calm: [] };
   function render() {
+    q(".pp-pane").classList.toggle("wide", kit.wide.includes(S.view)); for (const f of kit.badges) f();
     for (const b of root.querySelectorAll(".pp-item")) b.setAttribute("aria-current", String(b.dataset.view === S.view));
     const L = S.list; if (!L) { head("Projects", "Loading…"); put(""); return; }
     const live = L.projects.filter((p) => !p.archived), arch = L.projects.filter((p) => p.archived);
     q('[data-view="all"] em').textContent = live.length; q('[data-view="arch"] em').textContent = arch.length || "";
     if (L.disk) q(".pp-disk").innerHTML = `Server disk<div class="pp-bar"><i style="width:${Math.round((1 - L.disk.free / L.disk.total) * 100)}%"></i></div>${size(L.disk.free)} free of ${size(L.disk.total)}`;
-    ({ this: viewThis, all: () => viewAll(live), hist: viewHist, arch: () => viewArch(arch), disk: viewDisk })[S.view]();
+    ({ this: viewThis, all: () => viewAll(live), hist: viewHist, arch: () => viewArch(arch), disk: viewDisk, ...kit.views })[S.view]();
   }
 
   /* ── views ── */
@@ -111,8 +119,8 @@
   function viewArch(l) {
     keepSearch(() => {
       head("Archive", "Finished projects. Nothing here is deleted by itself", l.length ? searchBox("Search archive") : "");
-      put(`<div class="pp-cards">${l.filter(match).map((p) => card(p, (p.final ? btn("play", "▶ Final", `data-id="${p.id}" data-name="${E(p.final)}"`, "s") : "") + (cleanable(p) ? btn("clean", "Clean input", `data-id="${p.id}"`, "s") : "") + btn("unarchive", "Restore", `data-id="${p.id}"`, "s") + btn("delete", "Delete", `data-id="${p.id}"`, "s"),
-        `Input ${size(p.input.bytes)} · Output ${size(p.output.bytes)}`)).join("") || `<p class="pp-empty">${l.length ? "Nothing found" : "The archive is empty. Archive a finished project from its page"}</p>`}</div>`);
+      put(`<div class="pp-cards">${l.filter(match).map((p) => card(p, (kit.archActs?.(p) || "") + (p.final && !p.stored ? btn("play", "▶ Final", `data-id="${p.id}" data-name="${E(p.final)}"`, "s") : "") + (cleanable(p) ? btn("clean", "Clean input", `data-id="${p.id}"`, "s") : "") + (p.stored ? "" : btn("unarchive", "Restore", `data-id="${p.id}"`, "s")) + btn("delete", "Delete", `data-id="${p.id}"`, "s"),
+        p.stored ? `${size(p.stored.bytes)} moved ${day(p.stored.at)}` : `Input ${size(p.input.bytes)} · Output ${size(p.output.bytes)}`)).join("") || `<p class="pp-empty">${l.length ? "Nothing found" : "The archive is empty. Archive a finished project from its page"}</p>`}</div>`);
     });
   }
   function viewHist() {
@@ -127,7 +135,7 @@
   function viewDisk() {
     const L = S.list, all = L.projects, can = all.filter(cleanable).reduce((n, p) => n + p.cleanable.bytes, 0), used = all.reduce((n, p) => n + p.input.bytes + p.output.bytes, 0);
     head("Storage", "What takes space on the server");
-    put(`<div class="pp-sum"><div><b>${L.disk ? size(L.disk.free) : "?"}</b><small>free of ${L.disk ? size(L.disk.total) : "?"}</small></div><div><b>${size(used)}</b><small>in projects</small></div><div><b class="g">${size(can)}</b><small>can be cleaned now</small></div></div>
+    put(`${kit.diskTop ? kit.diskTop() : ""}<div class="pp-sum"><div><b>${L.disk ? size(L.disk.free) : "?"}</b><small>free of ${L.disk ? size(L.disk.total) : "?"}</small></div><div><b>${size(used)}</b><small>in projects</small></div><div><b class="g">${size(can)}</b><small>can be cleaned now</small></div></div>
       <table class="pp-table"><tr><th>Project</th><th>Input</th><th>Output</th><th></th></tr>${[...all].sort((a, b) => (b.input.bytes + b.output.bytes) - (a.input.bytes + a.output.bytes)).map((p) => `<tr><td>${E(p.name)}${p.archived ? ' <span class="pp-dim">archive</span>' : ""}</td><td>${size(p.input.bytes)}</td><td>${size(p.output.bytes)}</td><td>${cleanable(p) ? btn("clean", "Clean input", `data-id="${p.id}"`, "s") : tag(p.status)}</td></tr>`).join("")}
       <tr><td>Trash, emptied after ${L.trashDays} days${L.trash.deleted ? `<br><span class="pp-dim">with ${L.trash.deleted} deleted project${L.trash.deleted === 1 ? "" : "s"}</span>` : ""}</td><td>${size(L.trash.bytes)}</td><td></td><td>${L.trash.bytes || L.trash.deleted ? btn("empty", "Empty", "", "s") : ""}</td></tr></table>`);
   }
@@ -141,6 +149,8 @@
       if (n !== S.seq) return;
       S.one = o; if (v) S.versions = v.versions || [];
     }
+    for (const f of kit.loaders) await f(S.view);
+    if (n !== S.seq) return;
     render(); watch();
   }
   /** While input is being cleaned, look again every second; when it ends in the open project, load its files anew. */
@@ -164,7 +174,7 @@
     render(); await flushSave(); await pjSnapThumb(); await load();
   }
   function close() {
-    if (!S.open) return; shut();
+    if (!S.open) return; shut(); kit.closed?.();
     S.open = false; root.classList.remove("open"); document.body.classList.remove("pp-on");
     setTimeout(() => { if (!S.open) root.hidden = true; }, 260);
     el("btnProjectsDash")?.focus({ preventScroll: true });
@@ -252,7 +262,7 @@
     if (e.target === modal) { shut(); return; }
     const v = e.target.closest("[data-view]"); if (v) { show(v.dataset.view); return; }
     const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
-    const calm = ["close", "shut", "play", "play-final", "view", "more-out"].includes(b.dataset.act);
+    const calm = ["close", "shut", "play", "play-final", "view", "more-out", ...kit.calm].includes(b.dataset.act);
     if (S.busy && !calm) return;
     if (!calm) S.busy = true;
     try { await ACT[b.dataset.act]?.(b); } catch (x) { console.error(x); toast(x.message || "Something went wrong"); } finally { if (!calm) S.busy = false; }
@@ -273,12 +283,14 @@
     else if ((e.ctrlKey || e.metaKey) && /^[sS]$/.test(e.key)) { e.preventDefault(); if (!e.repeat) saveVersionNow().then(load); }
     else if (e.key === "Enter" && !modal.hidden && e.target.matches?.("input[data-name]")) { e.preventDefault(); modal.querySelector('[data-act="create"]')?.click(); }
     else if (e.key === "Tab") {                            // the focus stays inside
-      const box = modal.hidden ? q(".pp-drawer") : modal, l = [...box.querySelectorAll("button,input,select,summary,a[href],video")].filter((x) => !x.disabled && x.offsetParent);
+      const box = modal.hidden ? q(".pp-drawer") : modal, l = [...box.querySelectorAll("button,input,select,textarea,summary,a[href],video")].filter((x) => !x.disabled && x.offsetParent);
       if (!l.length) return; const a = document.activeElement, i = l.indexOf(a);
       if (e.shiftKey ? i <= 0 : i === l.length - 1 || i < 0) { e.preventDefault(); l[e.shiftKey ? l.length - 1 : 0].focus(); }
     }
   }, true);
 
+  kit.shut = shut; kit.twice = twice; kit.toast = toast; kit.load = load; kit.changed = () => self.FableCutProjects.changed(); kit.ACT = ACT;
+  self.FableCutPanelKit = kit;
   self.FableCutProjects = {
     open, close, isOpen: () => S.open, get on() { return S.on; },
     changed() { if (S.open && !S.busy) { clearTimeout(S.later); S.later = setTimeout(load, 300); } },
