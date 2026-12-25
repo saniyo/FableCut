@@ -2606,7 +2606,9 @@ input and output move there after they are copied and compared by contents (a st
 returns them, and until then the project can't be opened), `backup` (a copy of every project each night at 4 and on
 request). Folders under `FABLECUT_STORAGE_ROOTS` work as they are; shared folders (SMB), SFTP, WebDAV / Nextcloud, Google
 Drive and S3 need `rclone`. Passwords are kept, obscured, only in `storages/rclone.conf` (mode 600) and never returned:
-the user types them, an agent must not. `FABLECUT_FOOTAGE="Name=/path|…"` adds fixed footage folders.
+the user types them, an agent must not. For SFTP, `test` and `add` first return `{confirm: {id, host, keys}}`: the user
+compares the fingerprints with the server's own and the call is repeated with `hostkey: id` (an agent must not confirm
+it). A server that later shows another key is refused before the password is sent. `FABLECUT_FOOTAGE="Name=/path|…"` adds fixed footage folders.
 `GET /api/storages`; `POST /api/storages {action}`: `test`, `add`, `rename`, `remove`, `move {project, id}`,
 `bring_back {project}`, `backup {id}`.
 

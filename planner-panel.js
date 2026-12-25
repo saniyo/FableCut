@@ -174,6 +174,12 @@
       <div class="pp-two"><label class="pp-f"><span>Use it for</span><select data-s="role">${[["archive", "Archive: finished projects move there"], ["footage", "New footage: the agent looks there, read only"], ["backup", "Backup: a second copy, every night"]].map(([k, t]) => `<option value="${k}" ${a.role === k ? "selected" : ""}>${t}</option>`).join("")}</select></label><label class="pp-f"><span>Name</span><input data-s="name" value="${E(a.name)}" maxlength="60" placeholder="${E(f[0])}"></label></div>
       <div class="pp-foot"><span class="pp-dim" data-said></span>${btn("shut", "Cancel")}${btn("stest", "Test", away ? "disabled" : "")}${btn("sconnect", "Connect", away ? "disabled" : "", "pri")}</div>`);
   }
+  /** An SSH server the editor meets for the first time: the user compares its key, then the same button goes on. */
+  function askKey(o, act) {
+    if (!o?.confirm) return false; const m = K.modal, c = o.confirm; m.querySelector(".pp-key")?.remove();
+    m.querySelector(".pp-foot").insertAdjacentHTML("beforebegin", `<div class="pp-warn pp-key" role="alert"><b>Is this your server?</b> ${E(c.host)} shows ${c.keys.length > 1 ? "these keys. Every line" : "this key. It"} must match what the server itself prints. Your password hasn't been sent yet.${c.keys.map((k) => `<code>${E(k.type)} ${E(k.print)}</code>`).join("")}<div class="pp-foot">${btn("skey", "Yes, it matches", `data-key="${E(c.id)}" data-then="${act}"`, "pri s")}</div></div>`);
+    m.querySelector(".pp-key").scrollIntoView({ block: "nearest" }); return true;
+  }
   const form = () => { for (const x of K.modal.querySelectorAll("[data-s]")) N.add[x.dataset.s] = x.value; return { ...N.add }; };
   /** Buttons of an archived project: to an archive storage and back. */
   function archActs(p) {
@@ -212,8 +218,9 @@
     nunrule: async (b) => { if (!twice(b, "Click again to remove")) return; if (await post("unrule", { id: b.dataset.id })) { shut(); await K.load(); } },
     sadd: () => { N.add = { kind: N.st.rclone ? "smb" : "local", address: "", user: "", password: "", token: "", name: "", role: "archive" }; addDialog(); },
     skind: (b) => { form(); Object.assign(N.add, { kind: b.dataset.kind, address: "", password: "", token: "" }); addDialog(); },
-    stest: async (b) => { const say = K.modal.querySelector("[data-said]"); say.textContent = "Testing…"; b.disabled = true; const o = await store("test", form()); if (say.isConnected) { say.textContent = o ? "It works" : ""; b.disabled = false; } },
-    sconnect: async (b) => { b.textContent = "Connecting…"; b.disabled = true; const o = await store("add", form()); if (o) { N.add = null; shut(); toast(`“${o.name}” is connected`); await K.load(); } else if (b.isConnected) { b.textContent = "Connect"; b.disabled = false; } },
+    stest: async (b) => { const say = K.modal.querySelector("[data-said]"); say.textContent = "Testing…"; b.disabled = true; const o = await store("test", form()); if (say.isConnected) { say.textContent = askKey(o, "stest") || !o ? "" : "It works"; b.disabled = false; } },
+    skey: (b) => { N.add.hostkey = b.dataset.key; const t = K.modal.querySelector(`[data-act="${b.dataset.then}"]`); b.closest(".pp-key").remove(); setTimeout(() => t.click()); },
+    sconnect: async (b) => { b.textContent = "Connecting…"; b.disabled = true; const o = await store("add", form()); if (o && !o.confirm) { N.add = null; shut(); toast(`“${o.name}” is connected`); await K.load(); } else if (b.isConnected) { askKey(o, "sconnect"); b.textContent = "Connect"; b.disabled = false; } },
     sset: (b) => { const s = N.st.storages.find((x) => x.id === b.dataset.id); ask(`<h2>${E(s.name)}</h2><p>${E(s.kindName)}${s.address ? " · " + E(s.address) : ""}</p><label class="pp-f"><span>Name</span><input data-sname value="${E(s.name)}" maxlength="60"></label><p>Disconnecting leaves every file there as it is.</p><div class="pp-foot">${btn("sremove", "Disconnect", `data-id="${s.id}"`)}${btn("shut", "Cancel")}${btn("srename", "Save", `data-id="${s.id}"`, "pri")}</div>`); },
     srename: async (b) => { if (await store("rename", { id: b.dataset.id, name: K.modal.querySelector("[data-sname]").value })) { shut(); await K.load(); } },
     sremove: async (b) => { if (!twice(b, "Click again to disconnect")) return; if (await store("remove", { id: b.dataset.id })) { shut(); await K.load(); } },
@@ -222,7 +229,7 @@
     sdomove: async (b) => { const id = K.modal.querySelector("[name=ppto]:checked").value; if (await store("move", { project: b.dataset.id, id })) { shut(); await K.load(); } },
     sback: async (b) => { if (await store("bring_back", { project: b.dataset.id })) await K.load(); },
   });
-  K.calm.push("nwatch", "nstep", "ntab", "ntype", "ncancel", "nplay", "nnotes", "nno", "nclips", "ngroup", "nrule", "nmic", "sadd", "skind", "sset", "smove");
+  K.calm.push("nwatch", "nstep", "ntab", "ntype", "ncancel", "nplay", "nnotes", "nno", "nclips", "ngroup", "nrule", "nmic", "sadd", "skey", "skind", "sset", "smove");
   K.root.addEventListener("input", (e) => { const t = e.target; if (t.dataset.key === "speak") N.sp.text = t.value; else if (t.dataset.ans) N.ans[t.dataset.ans] = t.value; });
   K.root.addEventListener("change", async (e) => { const t = e.target; if (t.dataset.key === "kind") N.sp.kind = t.value; else if (t.dataset.set) { if (await post("set", { [t.dataset.set]: t.value })) await K.load(); } else if (t.dataset.ans && await post("answer", { id: t.dataset.ans, text: t.value })) { delete N.ans[t.dataset.ans]; K.changed(); } });
   K.root.addEventListener("toggle", (e) => { if ("later" in (e.target.dataset || {})) N.later = e.target.open; }, true);

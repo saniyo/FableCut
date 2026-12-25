@@ -35,7 +35,8 @@ function setup(t, { withRclone = false } = {}) {
   const projects = createProjects({ dataDir: dir, projectFile: path.join(dir, "project.json"), libraryDir: path.join(dir, "library") });
   const containers = createContainers({ projects, dataDir: dir, projectFile: path.join(dir, "project.json"), libraryDir: path.join(dir, "library") }); containers.enable();
   const rclone = path.join(away, "rclone"); if (withRclone) fs.writeFileSync(rclone, RCLONE, { mode: 0o755 });
-  const S = createStorages({ dataDir: dir, containers, projects, rclone, roots: away }), id = projects.activeId();
+  const keyscan = path.join(away, "keyscan"); fs.writeFileSync(keyscan, `#!/bin/sh\necho "$@" >> "${away}/scan.txt"\ncat "${away}/hostkeys" 2>/dev/null\n`, { mode: 0o755 });
+  const S = createStorages({ dataDir: dir, containers, projects, rclone, keyscan, roots: away }), id = projects.activeId();
   const archive = () => { projects.create({ name: "Next" }); projects.archive(id); };
   const done = async () => { await S.job.promise; return S.job; };
   return { dir, away, projects, containers, S, id, archive, done, home: (...x) => path.join(dir, "projects", id, ...x) };
@@ -98,6 +99,24 @@ test("a remote one: tested first, its password only in the private file, copies 
   assert.equal(fs.readFileSync(home("input/a.mp4"), "utf8"), "FOOTAGE");
   assert.match(fs.readFileSync(path.join(away, "calls.txt"), "utf8"), /"check".*"--download"/, "without checksums the files are read back and compared");
   await S.act({ action: "remove", id: s.id }); assert.ok(!fs.readFileSync(S.CONF, "utf8").includes(s.id));
+});
+
+test("SFTP: the server's key is confirmed once, and only then is the password used", opt, async (t) => {
+  const { dir, away, S } = setup(t, { withRclone: true }), a = { kind: "sftp", role: "archive", address: "nas:2222/x", user: "me", password: "s3cret!" }, K = path.join(dir, "storages/keys");
+  const calls = () => fs.existsSync(path.join(away, "calls.txt")) ? fs.readFileSync(path.join(away, "calls.txt"), "utf8") : "";
+  await assert.rejects(S.act({ action: "add", ...a }), /did not answer/);
+  put(path.join(away, "hostkeys"), "# nas:2222 SSH-2.0\n[nas]:2222 ssh-ed25519 AAAA\n");
+  const q = (await S.act({ action: "add", ...a })).confirm;
+  assert.deepEqual(q.keys, [{ type: "ED25519", print: "SHA256:" + require("node:crypto").createHash("sha256").update(Buffer.alloc(3)).digest("base64").replace(/=+$/, "") }]);
+  assert.ok(!/lsf|obscure/.test(calls()), "nothing is sent before the yes"); assert.deepEqual(S.list().storages, []); assert.ok(!fs.existsSync(K));
+  put(path.join(away, "hostkeys"), "[nas]:2222 ssh-ed25519 AAAB\n");
+  const q2 = (await S.act({ action: "add", ...a, hostkey: q.id })).confirm; assert.notEqual(q2.id, q.id, "another key: asked again"); assert.ok(!/lsf/.test(calls()));
+  assert.deepEqual(await S.act({ action: "test", ...a, hostkey: q2.id }), { ok: true }); assert.ok(!fs.existsSync(K), "a test leaves nothing");
+  await assert.rejects(S.act({ action: "add", ...a, user: "wrong", hostkey: q2.id }), /log in/); assert.ok(!fs.existsSync(K));
+  const s = await S.act({ action: "add", ...a, hostkey: q2.id }), f = path.join(K, s.id);
+  assert.equal(fs.readFileSync(f, "utf8"), "[nas]:2222 ssh-ed25519 AAAB\n"); assert.ok(fs.readFileSync(S.CONF, "utf8").includes("known_hosts_file = " + f));
+  await S.act({ action: "remove", id: s.id }); assert.ok(!fs.existsSync(K));
+  assert.throws(() => remoteOf("sftp", { address: "-oProxyCommand=x/y" }), /looks like/);
 });
 
 test("without rclone remote ones say so; a backup copies every project", opt, async (t) => {

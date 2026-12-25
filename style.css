@@ -5244,6 +5244,8 @@ body.pp-on #toast { z-index: 10020; }
 .pp-kinds small { display: block; color: var(--ppdim); font-size: 12px; }
 .pp-dlg .pp-two { gap: 10px; }
 .pp-foot [data-said] { margin-right: auto; align-self: center; }
+.pp-key code { display: block; margin-top: 7px; overflow-wrap: anywhere; user-select: all; }
+.pp-key .pp-foot { margin-top: 10px; }
 .pp-reasons { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .pp-clips { max-height: 52vh; overflow: auto; }
 .pp-clip { display: grid; grid-template-columns: auto auto 1fr; gap: 11px; align-items: center; border-top: 1px solid var(--border); padding: 8px 4px; cursor: pointer; }

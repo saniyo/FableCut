@@ -13,6 +13,9 @@
    storages/storages.json holds the list without any secret. Passwords are written, obscured by rclone, only to
    storages/rclone.conf (mode 600); the API never gives them back.
 
+   SFTP: the user confirms the server's key once (storages/keys/<id> keeps it). A server that shows another key
+   is refused before the password is sent.
+
    Folders that are always there come from FABLECUT_FOOTAGE="Name=/path" (several joined with |). Local folders
    added in the editor must lie under FABLECUT_STORAGE_ROOTS (default: the home folder, /mnt, /media). */
 "use strict";
@@ -50,7 +53,7 @@ function remoteOf(kind, { address, user, token }) {
   }
   if (kind === "sftp") {
     const m = /^(?:sftp:\/\/)?(?:([^@/\s]+)@)?([^:/\s]+)(?::(\d+))?(\/.*)?$/.exec(a);
-    if (!m) throw err(400, "the address looks like server/folder");
+    if (!m || m[2].startsWith("-")) throw err(400, "the address looks like server/folder");
     return { conf: { type: "sftp", host: m[2], user: u || m[1] || "", ...(m[3] ? { port: m[3] } : {}) }, dir: m[4] || "" };
   }
   if (kind === "webdav") {
@@ -73,8 +76,8 @@ function remoteOf(kind, { address, user, token }) {
   throw err(400, "unknown kind of storage");
 }
 
-function createStorages({ dataDir, containers, projects, rclone = process.env.FABLECUT_RCLONE || "rclone", fixed = process.env.FABLECUT_FOOTAGE || "", roots = process.env.FABLECUT_STORAGE_ROOTS || "", changed = () => { }, log = () => { } }) {
-  const HOME = path.join(dataDir, "storages"), LIST = path.join(HOME, "storages.json"), CONF = path.join(HOME, "rclone.conf"), MOUNTS = path.join(HOME, "mounts");
+function createStorages({ dataDir, containers, projects, rclone = process.env.FABLECUT_RCLONE || "rclone", keyscan = process.env.FABLECUT_KEYSCAN || "ssh-keyscan", fixed = process.env.FABLECUT_FOOTAGE || "", roots = process.env.FABLECUT_STORAGE_ROOTS || "", changed = () => { }, log = () => { } }) {
+  const HOME = path.join(dataDir, "storages"), LIST = path.join(HOME, "storages.json"), CONF = path.join(HOME, "rclone.conf"), MOUNTS = path.join(HOME, "mounts"), KEYS = path.join(HOME, "keys");
   const ROOTS = roots ? roots.split(path.delimiter).filter(Boolean).map((r) => path.resolve(r)) : [os.homedir(), "/mnt", "/media"];
   const always = fixed.split("|").map((s) => s.trim()).filter(Boolean).map((s, i) => { const k = s.indexOf("="); const dir = k < 0 ? s : s.slice(k + 1); return { id: "fixed" + (i || ""), name: k < 0 ? path.basename(dir) : s.slice(0, k), kind: "local", role: "footage", dir: path.resolve(dir), fixed: true }; });
   const mine = () => readJSON(LIST, []), all = () => [...always, ...mine()];
@@ -83,7 +86,7 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
   let has = null;
   const hasRclone = () => { if (!has) has = (() => { try { const r = spawnSync(rclone, ["version"], { encoding: "utf8", timeout: 8000 }); return r.status === 0 ? (/v[\d.]+/.exec(r.stdout) || ["yes"])[0] : null; } catch { return null; } })(); return has; };
 
-  const tidy = (e) => /\b401\b|unauthorized|unable to authenticate|logon.?failure|bad username or/i.test(e) ? "the user or the password is wrong" : (e.split("\n").map((l) => l.replace(/^\d{4}\/\S+ \S+ /, "").replace(/^(ERROR|NOTICE|CRITICAL|Failed to)\s*:?\s*/i, "").trim()).filter(Boolean).pop() || "no answer").slice(0, 240);
+  const tidy = (e) => /knownhosts: key|key is unknown/i.test(e) ? "this server shows a different key than the one you confirmed, so nothing was sent to it. If the server was set up again, disconnect it here and add it again" : /\b401\b|unauthorized|unable to authenticate|logon.?failure|bad username or/i.test(e) ? "the user or the password is wrong" : (e.split("\n").map((l) => l.replace(/^\d{4}\/\S+ \S+ /, "").replace(/^(ERROR|NOTICE|CRITICAL|Failed to)\s*:?\s*/i, "").trim()).filter(Boolean).pop() || "no answer").slice(0, 240);
   function run(args, { input = null, conf = CONF, timeout = 0, said = false } = {}) {
     return new Promise((ok, no) => {
       const p = spawn(rclone, ["--config", conf, ...args], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -107,7 +110,21 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     if (!ROOTS.some((r) => { try { return inside(d, fs.realpathSync(r)); } catch { return false; } }) || d.split(path.sep).some((x) => x.startsWith("."))) throw err(403, `only folders under ${ROOTS.join(", ")} can be connected, and no hidden ones`);
     return d;
   }
-  /** Try a storage that isn't saved yet. → what is needed to save it */
+  /** The keys an SSH server shows: what known_hosts holds, and their fingerprints for the user to compare. */
+  function hostKeys(host, port = "22") {
+    return new Promise((ok, no) => {
+      const p = spawn(keyscan, ["-T", "8", "-p", port, "-t", "ed25519,ecdsa,rsa", "--", host], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true }); let o = "";
+      const t = setTimeout(() => p.kill("SIGKILL"), 30000); p.stdout.on("data", (d) => o += d);
+      p.on("error", (e) => { clearTimeout(t); no(e.code === "ENOENT" ? err(409, "ssh-keyscan (OpenSSH) isn't installed on this server") : e); });
+      p.on("close", () => {
+        clearTimeout(t); const keys = o.split(/\r?\n/).map((l) => /^[^#\s]\S* (\S+) ([A-Za-z0-9+/=]+)$/.exec(l.trim())).filter(Boolean).sort((a, b) => a[1] < b[1] ? -1 : 1);
+        if (!keys.length) return no(err(502, "the server did not answer: check that it is on, its address, and that SSH runs there"));
+        const text = keys.map((k) => `${port === "22" ? host : `[${host}]:${port}`} ${k[1]} ${k[2]}`).join("\n") + "\n";
+        ok({ text, ask: { id: crypto.createHash("sha256").update(text).digest("hex"), host, keys: keys.map((k) => ({ type: k[1].replace(/^ssh-/, "").replace(/^ecdsa-.*/, "ecdsa").toUpperCase(), print: "SHA256:" + crypto.createHash("sha256").update(Buffer.from(k[2], "base64")).digest("base64").replace(/=+$/, "") })) } });
+      });
+    });
+  }
+  /** Try a storage that isn't saved yet. → what is needed to save it, or {confirm} while the user hasn't said yes to an SSH server's key */
   async function probe(a) {
     if (!KINDS[a.kind]) throw err(400, "unknown kind of storage");
     if (!ROLES.includes(a.role)) throw err(400, "role is footage, archive or backup");
@@ -120,18 +137,25 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     if (!hasRclone()) throw err(409, "remote storages need rclone, and it isn't installed on this server");
     const { conf, dir } = remoteOf(a.kind, a), pass = String(a.password ?? "");
     if (/[\r\n]/.test(pass)) throw err(400, "the password can't hold a line break");
+    let known = null, fine = false;
+    if (a.kind === "sftp") {
+      const k = await hostKeys(conf.host, conf.port); if (a.hostkey !== k.ask.id) return { confirm: k.ask };
+      conf.known_hosts_file = path.join(KEYS, id); known = k.text;
+    }
     if (pass) conf[a.kind === "s3" ? "secret_access_key" : "pass"] = a.kind === "s3" ? pass : (await run(["obscure", "-"], { input: pass, timeout: 10000 })).trim();
     const text = section(id, conf), tmp = path.join(HOME, `${id}.probe.conf`);
-    writeFile(tmp, text, 0o600);
+    writeFile(tmp, text, 0o600); if (known) writeFile(conf.known_hosts_file, known, 0o600);
     const to = at({ id, dir }), quick = ["--contimeout", "10s", "--timeout", "20s", "--retries", "1", "--low-level-retries", "2"];
     try {
       await run(["lsf", to, "--max-depth", "1", ...quick], { conf: tmp, timeout: 40000 });
       if (a.role !== "footage") { const f = `${to}/fablecut-test-${id}.txt`; await run(["rcat", f, ...quick], { conf: tmp, input: "ok", timeout: 40000 }); await run(["deletefile", f, ...quick], { conf: tmp, timeout: 40000 }); }
+      fine = true;
       return { id, dir, conf: a.kind === "drive" ? fs.readFileSync(tmp, "utf8") : text };   // drive: rclone may have renewed the token
-    } finally { fs.rmSync(tmp, { force: true }); }
+    } finally { fs.rmSync(tmp, { force: true }); if (!fine) forget(id); }
   }
+  function forget(id) { try { fs.rmSync(path.join(KEYS, id), { force: true }); fs.rmdirSync(KEYS); } catch { } }      // the folder goes with the last key
   async function add(a) {
-    const r = await probe(a);
+    const r = await probe(a); if (r.confirm) return r;
     if (a.kind === "local" && all().some((s) => s.kind === "local" && s.dir === r.dir && s.role === a.role)) throw err(409, "this folder is already connected");
     const s = { id: r.id, name: plain(a.name, "the name").slice(0, 60) || (a.kind === "local" ? path.basename(r.dir) : KINDS[a.kind].name), kind: a.kind, role: a.role, dir: r.dir, address: a.kind === "drive" ? "" : plain(a.address, "the address"), added: Date.now() };
     if (r.conf) { let old = ""; try { old = fs.readFileSync(CONF, "utf8"); } catch { } writeFile(CONF, old + "\n" + r.conf, 0o600); }
@@ -145,7 +169,7 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
     if (job && job.state === "running" && job.storage === id) throw err(409, "wait: files are being copied there");
     unmount(id); save(mine().filter((x) => x.id !== id));
     try { writeFile(CONF, fs.readFileSync(CONF, "utf8").split(/^(?=\[)/m).filter((b) => !b.startsWith(`[${id}]`)).join("").replace(/\n{3,}/g, "\n\n"), 0o600); } catch { }
-    changed(s); return { id, removed: true };          // the files over there are left alone
+    forget(id); changed(s); return { id, removed: true };          // the files over there are left alone
   }
 
   /* ── footage: a remote folder read like a local one ── */
@@ -271,7 +295,7 @@ function createStorages({ dataDir, containers, projects, rclone = process.env.FA
   function rename(id, name) { const s = get(id); if (s.fixed) throw err(409, "this one is set by the server"); const n = plain(name, "the name").slice(0, 60); if (!n) throw err(400, "type a name"); save(mine().map((x) => x.id === id ? { ...x, name: n } : x)); return view(get(id)); }
   async function act(a = {}) {
     switch (a.action) {
-      case "test": await probe(a); return { ok: true };
+      case "test": { const r = await probe(a); if (r.confirm) return r; forget(r.id); return { ok: true }; }
       case "add": return add(a);
       case "rename": return rename(a.id, a.name);
       case "remove": return remove(a.id);
