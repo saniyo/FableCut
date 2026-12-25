@@ -151,6 +151,7 @@ function createExportJobs(opts) {
       return view(j);
     },
     get(id) { const j = jobs.get(id); return j ? view(j) : null; },
+    busy() { return [...jobs.values()].some((j) => !isEnded(j)); },   // TSG
     /** What a tab needs to run the job (headless pages fetch it by id). */
     ticket(id) { const j = jobs.get(id); return j ? { id: j.id, kind: j.kind, range: j.range, profile: j.profile, delivery: j.delivery || null, deliveries: j.deliveries || null, name: j.name || null, time: j.time, revision: j.revision, project: j.project || null, matte: j.matte || null, mask: j.mask || null, track: j.track || null, transcribe: j.transcribe || null, image: !!j.image, engine: j.engine || null, local360: !!j.local360, status: j.status } : null; },
     /** First tab to claim a pending job runs it. */

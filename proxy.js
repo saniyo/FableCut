@@ -91,6 +91,9 @@ function createProxies({ dir, resolveSrc, probe, broadcast = () => { }, ffmpeg =
     return jobStatus(j);
   }
 
+  /** TSG: another project is open now — what was queued or being made for the last one is dropped. */
+  function reset() { for (const [src, j] of [...jobs]) if (j.state === "queued" || j.state === "running") { try { cancel(src); } catch { } } jobs.clear(); }
+
   function args(j, part, fpsMode) {
     return ["-y", "-hide_banner", "-v", "error", "-nostdin", "-i", j.file,
       "-map", "0:v:0", "-map", "0:a:0?",
@@ -174,7 +177,7 @@ function createProxies({ dir, resolveSrc, probe, broadcast = () => { }, ffmpeg =
     try { return fs.statSync(full).isFile() ? full : null; } catch { return null; }
   }
 
-  return { status, start, remove, cancel, file, HEIGHTS, DEFAULT_HEIGHT };
+  return { status, start, remove, cancel, reset, file, HEIGHTS, DEFAULT_HEIGHT };
 }
 
 module.exports = { createProxies, findProxies, HEIGHTS, DEFAULT_HEIGHT };

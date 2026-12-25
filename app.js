@@ -1807,6 +1807,7 @@ function listenSSE() {
     try { d = JSON.parse(e.data); } catch { }
     if (d.active && runtime.projectId && d.active !== runtime.projectId) syncFromServer(true);
     else if (projectsOpen() && !pj.busy) pjLoad();
+    self.FableCutProjects?.changed();   // TSG
   });
   es.addEventListener("export", (e) => {
     noteActivity();
@@ -3789,7 +3790,13 @@ async function pjSnapThumb() {
     const w = 360, h = Math.max(1, Math.round(w * cv.height / cv.width));
     const c = document.createElement("canvas");
     c.width = w; c.height = h;
-    c.getContext("2d").drawImage(cv, 0, 0, w, h);
+    const g = c.getContext("2d");
+    g.drawImage(cv, 0, 0, w, h);
+    { // TSG: a frame that hasn't loaded yet (or a fade from black) never replaces a good picture
+      const px = g.getImageData(0, 0, w, h).data; let lit = 0;
+      for (let i = 0; i < px.length; i += 64) if (px[i] + px[i + 1] + px[i + 2] > 60) lit++;
+      if (lit < px.length / 64 * 0.02) return;
+    }
     const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.74));
     if (blob) await fetch("/api/projects/thumb?id=" + encodeURIComponent(id), { method: "PUT", body: blob });
   } catch { }
@@ -3816,9 +3823,10 @@ async function pjLoad() {
   } catch { pj.list = []; toast("Projects: couldn't read the project list"); }
   renderProjects();
 }
-async function openProjects() {
+async function openProjects(dash) {
   const ov = $("projectsOverlay");
   if (!ov || !state.connected) return;
+  if (dash !== true && self.FableCutProjects?.on) { self.FableCutProjects.open(); return; }   // TSG: the projects panel
   pj.mode = "detail"; pj.view = "active"; pj.sel = runtime.projectId;
   pj.verOf = null; pjDropDiffs();   // a versions list left open last time may be out of date
   ov.classList.remove("hidden");
@@ -4233,6 +4241,7 @@ function onProjectSwitched() {
   for (const id of [...runtime.clipEls.keys()]) releaseClipEl(id);
   runtime.mediaAux.clear();
   runtime.wavePeaks.clear();
+  runtime.audioBufs.clear();   // TSG: with a folder per project, the same name can be another file
   proxyStatus.clear();
   runtime.proxyKnown = false; runtime.proxyWaitUntil = undefined;   // TSG: players wait for this project's proxy list
 }
@@ -18540,6 +18549,7 @@ async function openExportSetup() {
   const fresh = els.exportSetup.classList.contains("hidden");
   if (!project.clips.length) { alert("Timeline is empty — add some clips first."); return; }
   exportSetupOpening = true;
+  if (fresh) self.FableCutProjects?.warnExport();   // TSG: the full footage may be cleaned away
   try { await detectWebCodecs(); } catch { }
   gpuDetect().then(() => {   // TSG: which graphics card renders
     const g = document.getElementById("exportGpu");

@@ -64,6 +64,7 @@ const blankProject = (name, t) => ({
 
 function createProjects({ dataDir, projectFile, libraryDir }) {
   const DIR = path.join(dataDir, "projects");
+  const hooks = {};      // TSG: containers.js — each project's own files
   const INDEX = path.join(DIR, "index.json");
   const TEMPLATES = path.join(libraryDir, "project-templates");
   const folder = (id) => path.join(DIR, id);
@@ -79,6 +80,9 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
   const writeMeta = (id, meta) => writeJSON(metaFile(id), meta);
   const exists = (id) => validId(id) && fs.existsSync(metaFile(id));
 
+  /** index.json keeps what else it holds (containers). */
+  function setActive(id) { let o = {}; try { o = readJSON(INDEX); } catch { } writeJSON(INDEX, { ...o, active: id }); }
+
   /* The open project's id. The first call gives the existing ./project.json
      a folder of its own, so a data folder from before projects just works. */
   function activeId() {
@@ -89,7 +93,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     let created = new Date().toISOString();
     try { created = fs.statSync(projectFile).mtime.toISOString(); } catch { }
     writeMeta(id, { id, created, opened: new Date().toISOString(), archived: false, notes: "", tags: [] });
-    writeJSON(INDEX, { active: id });
+    setActive(id);
     return id;
   }
   /* The open project's id without creating anything (null before the first dashboard use). */
@@ -142,6 +146,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     mustExist(id);
     const cur = activeId();
     if (id === cur) return { id, already: true, project: summary(id, cur) };
+    hooks.beforeOpen?.(id);
     const root = readRoot();
     let next;
     try { next = readJSON(docFile(id)); }
@@ -150,10 +155,11 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     next.revision = Math.max(root.revision || 0, next.revision || 0) + 1;
     try {
       writeJSON(projectFile, next);
-      writeJSON(INDEX, { active: id });
+      setActive(id);
+      hooks.opened?.(id);
     } catch (e) {
       // ./project.json and index.json must agree: put the open project back
-      try { writeJSON(projectFile, { ...root, revision: next.revision + 1 }); } catch { }
+      try { writeJSON(projectFile, { ...root, revision: next.revision + 1 }); setActive(cur); hooks.opened?.(cur); } catch { }
       throw new Error(`switching to ${id} failed (${e.message}) — ${cur} is still open`);
     }
     const meta = readMeta(id) || { id };
@@ -169,6 +175,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     const meta = { id, created: now, opened: null, archived: false, notes: String(notes || "").slice(0, MAX_NOTES), tags: cleanTags(tags) };
     if (template) meta.template = template;
     writeMeta(id, meta);
+    hooks.added?.(id);
     return id;
   }
 
@@ -196,6 +203,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
       doc[k] = v;
     }
     const id = add(doc, { name: cleanName(name) || "Untitled Project", notes, tags, template: t.id });
+    if (t.source) hooks.template?.(t.source, id, doc);
     return andOpen ? open(id) : { id, project: summary(id, activeId()) };
   }
 
@@ -205,6 +213,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     const meta = readMeta(id) || {};
     const nid = add(structuredClone(src), { name: cleanName(name) || `${src.name || "Untitled Project"} copy`, notes: meta.notes, tags: meta.tags });
     try { fs.copyFileSync(thumbFile(id), thumbFile(nid)); } catch { }
+    hooks.copied?.(id, nid);
     return andOpen ? open(nid) : { id: nid, project: summary(nid, activeId()) };
   }
 
@@ -238,7 +247,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     mustExist(id);
     if (id === activeId()) throw new Error("the open project can't be deleted");
     if (!readMeta(id)?.archived) throw new Error("archive the project first — only archived projects can be deleted");
-    fs.rmSync(folder(id), { recursive: true, force: true });
+    if (!hooks.remove?.(id)) fs.rmSync(folder(id), { recursive: true, force: true });
     return { id, deleted: true };
   }
 
@@ -258,7 +267,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
       try {
         const t = readJSON(path.join(TEMPLATES, f));
         const p = t.project || {};
-        out.push({ id: f.slice(0, -5), name: t.name || f.slice(0, -5), builtin: false, created: t.created || null,
+        out.push({ id: f.slice(0, -5), name: t.name || f.slice(0, -5), builtin: false, created: t.created || null, source: t.source || null,
           width: p.width, height: p.height, fps: p.fps, clips: (p.clips || []).length, duration: +timelineEnd(p).toFixed(2) });
       } catch { }
     }
@@ -274,7 +283,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     if (!tid) throw new Error("name the template (letters or digits)");
     if (BUILTIN_TEMPLATES.some((t) => t.id === tid)) throw new Error(`"${label}" is a built-in template — pick another name`);
     delete doc.revision;
-    writeJSON(path.join(TEMPLATES, tid + ".json"), { name: label, created: new Date().toISOString(), project: doc });
+    writeJSON(path.join(TEMPLATES, tid + ".json"), { name: label, created: new Date().toISOString(), source: id, project: doc });
     return { template: templates().find((t) => t.id === tid) };
   }
 
@@ -317,7 +326,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     }
   }
 
-  return { DIR, INDEX, TEMPLATES, activeId, peekActive, mustExist, readRoot, readDoc, writeDoc, list, open, create, duplicate, update, archive, remove, importDoc,
+  return { DIR, INDEX, TEMPLATES, hooks, activeId, peekActive, mustExist, readRoot, readDoc, writeDoc, list, open, create, duplicate, update, archive, remove, importDoc,
     templates, saveTemplate, deleteTemplate, setThumb, thumbPath, act };
 }
 

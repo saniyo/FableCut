@@ -72,6 +72,7 @@ const { createMediaFiles, canonicalSrc } = require("./media-files");
 const { createTranscripts } = require("./transcripts");
 const Delivery = require("./delivery");
 const { createProjects } = require("./projects");
+const { createContainers, TRASH_DAYS } = require("./containers");
 const { createHistory } = require("./history");
 
 /* Static app files are served from the install dir; everything the user creates
@@ -123,6 +124,15 @@ const MIME = {
 
 ensureDirs();
 const projects = createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR });
+/* TSG: every project keeps its own input / output files (containers.js) */
+const containers = createContainers({ projects, dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR,
+  inboxDir: process.env.FABLECUT_INBOX || null, log: (m) => console.log("  " + m),
+  busy: () => (exportSessions.size ? "a video is being rendered" : exportJobs.busy?.() ? "an agent's job is running" : null) });
+if (process.env.FABLECUT_CONTAINERS === "1" || containers.enabled()) {
+  containers.enable();
+  const purge = () => { try { const r = containers.purge(); if (r.bytes) console.log(`  trash: ${(r.bytes / 1e6).toFixed(0)} MB older than ${TRASH_DAYS} days removed`); } catch (e) { console.warn("trash:", e.message); } };
+  purge(); setInterval(purge, 3600000).unref();
+}
 const history = createHistory({ projects, autoMinutes: Number(process.env.FABLECUT_AUTO_VERSION_MIN) || 10 });
 /* project.json that can't be read at startup (a crash mid-write by another tool, a
    bad hand edit): keep it aside and put back the newest good copy. */
@@ -266,7 +276,7 @@ function repointMedia(moved, { force = false } = {}) {
   }
   return plan.map(({ d, n }) => ({ project: d.doc.name || d.id, open: d.open, media: n }));
 }
-let debounce = null;
+let debounce = null, watchMedia = () => {};
 let profilesDebounce = null;
 function onFsChange() {
   clearTimeout(debounce);
@@ -286,11 +296,16 @@ if (process.env.FABLECUT_NO_FS_WATCH !== "1") {
       if (f === path.basename(PROFILES_FILE)) onProfilesChange();
     });
   } catch {}
-  try { fs.watch(MEDIA_DIR, onFsChange); } catch {}
+  let mediaWatch = null;
+  watchMedia = () => { try { mediaWatch?.close(); } catch {} try { mediaWatch = fs.watch(MEDIA_DIR, onFsChange); } catch {} };   // TSG: media/ is another folder after a project switch
+  watchMedia();
   for (const d of LIBRARY_SUBDIRS) {
     try { fs.watch(path.join(LIBRARY_DIR, d), onFsChange); } catch {}
   }
 }
+
+/* TSG: with containers on, media/ is another folder after a project switch */
+function filesSwitched() { if (containers.enabled()) { watchMedia(); proxies.reset(); } }
 
 /* ── Helpers ── */
 function safeName(name) {
@@ -868,12 +883,41 @@ const server = http.createServer(async (req, res) => {
     catch { sendJSON(res, 400, { error: "body must be JSON {action, …}" }); return; }
     try {
       // a backup file (a project with its versions) imports through history.js
+      const was = projects.peekActive();
       const out = a.action === "import" && a.project?.fablecut === "backup" ? history.importBackup(a.project, a) : projects.act(a);
+      if (projects.peekActive() !== was) filesSwitched();
       broadcast("projects", JSON.stringify({ action: a.action, id: out.id || a.id || null, active: projects.activeId() }));
       // opening, or renaming the open project, rewrites ./project.json: reload the tabs now, watcher or not
       if (out.from || ((a.action === "update" || a.action === "rename") && out.project?.active)) onFsChange();
       sendJSON(res, 200, out);
-    } catch (e) { sendJSON(res, /^no (project|saved template)/.test(e.message) ? 404 : 400, { error: e.message }); }
+    } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : /^no (project|saved template)/.test(e.message) ? 404 : 400, { error: e.message }); }
+    return;
+  }
+  /* API (TSG): containers — the projects with their input / output files (containers.js).
+     GET lists them with sizes, the disk, the trash and the inbox; ?id= is one project in detail.
+     POST {action: final|clean|take_back|empty_trash|archive|from_inbox, …}.
+     GET /api/containers/file?id=&part=output|input&name= plays or (&download=1) downloads a file. */
+  if (p === "/api/containers" && req.method === "GET") {
+    try { const id = url.searchParams.get("id"); sendJSON(res, 200, id ? containers.detail(id) : containers.list()); }
+    catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 500, { error: e.message }); }
+    return;
+  }
+  if (p === "/api/containers" && req.method === "POST") {
+    try {
+      const a = JSON.parse((await readBody(req)).toString("utf8") || "{}"), was = projects.peekActive();
+      const out = await containers.act(a);
+      if (projects.peekActive() !== was) { filesSwitched(); onFsChange(); }
+      broadcast("projects", JSON.stringify({ action: a.action, id: out.id || a.id || null, active: projects.activeId() }));
+      sendJSON(res, 200, out);
+    } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
+    return;
+  }
+  if (p === "/api/containers/file" && (req.method === "GET" || req.method === "HEAD")) {
+    try {
+      const f = containers.fileOf(url.searchParams.get("id") || "", url.searchParams.get("part") || "output", url.searchParams.get("name"));
+      if (url.searchParams.get("download")) res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(f))}`);
+      serveFile(req, res, f);
+    } catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 404, { error: e.message }); }
     return;
   }
   /* API: versions (history.js) — GET ?project= lists them (default: the open project);
@@ -1390,8 +1434,10 @@ const server = http.createServer(async (req, res) => {
       if (name && deliveries) { sendJSON(res, 400, { error: "name goes with one file, not with outputs (give each output its own filename)" }); return; }
       if (opts.local360 != null && typeof opts.local360 !== "boolean") { sendJSON(res, 400, { error: "local360 is true or false" }); return; }
       const job = exportJobs.request({ range: opts.range, profile: opts.profile, delivery: deliveries ? null : delivery, deliveries, name, where: opts.where, engine: opts.engine, local360: opts.local360 === true, revision, project: projects.peekActive() });
-      sendJSON(res, 200, deliveries ? { ...job, delivery: `${deliveries.length} outputs from one render`, notes: outNotes }
-        : delivery ? { ...job, delivery: Delivery.describe(delivery), notes } : job);
+      const cleaned = containers.enabled() && containers.brief(projects.activeId()).cleaned   // TSG
+        ? ["the input of this project was cleaned: this render has PREVIEW quality (take the files back, or add the footage again, for a full one)"] : [];
+      sendJSON(res, 200, deliveries ? { ...job, delivery: `${deliveries.length} outputs from one render`, notes: [...cleaned, ...outNotes] }
+        : delivery ? { ...job, delivery: Delivery.describe(delivery), notes: [...cleaned, ...notes] } : cleaned.length ? { ...job, notes: cleaned } : job);
     } catch (e) {
       const code = e.code === 409 || e.code === 400 ? e.code : /^Unknown encoding profile/.test(e.message || "") ? 400 : 500;
       sendJSON(res, code, { error: String(e.message || e) });

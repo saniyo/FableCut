@@ -2555,6 +2555,25 @@ compositions are rendered too; a 360 file without lens files renders from its pa
   refuse the whole patch.
 - Check the framing with `fablecut_frame {time}` (the composed timeline, projected).
 
+## Projects as containers (`containers.js`, `projects-panel.js`)
+
+When the server runs with `FABLECUT_CONTAINERS=1`, every project keeps its own files:
+`projects/<id>/input` (footage, sounds, voice takes), `output` (renders), `cache`, `fonts`, `history`,
+`trash`. `media/`, `exports/` and `analysis/` in the data folder are **links to the open project's
+folders**: go on using `/media/…` srcs and `exports/` as always, and the files land in the open project.
+
+- **One project is open at a time.** Check which one before you write (`fablecut_projects` list, or the
+  `X-FableCut-Project` header). The user may be working in another one: don't switch projects under them,
+  and don't write into a project you didn't check. A switch is refused while something renders.
+- A file on disk belongs to one project. To use it in another, import it there.
+- `GET /api/containers` lists projects with sizes, status (`editing` / `final` / `cleaned`), disk, trash and
+  inbox folders; `?id=` gives one project's files. `POST /api/containers {action}`: `from_inbox {folder, name,
+  template}`, `final {id, name}`, `archive {id}`, `clean {id, seen:true}`, `take_back {id}`, `empty_trash`.
+- **Never call `clean` or `empty_trash`, and never mark an output final, on your own**: that is the user's
+  decision, made after watching the video. `seen:true` states that a person watched it.
+- A cleaned project (`cleaned` set) plays from small previews. A render of it has preview quality, and
+  `fablecut_export` says so in its notes: take the files back first, or ask for the footage.
+
 ## Voice takes (the prompter, `voice-ui.js`)
 
 The user records a voice-over in the editor: a floating **● REC** pill opens the Prompter window,
