@@ -36,6 +36,7 @@ function createTranscripts({ dir, resolveSrc }) {
     try { return JSON.parse(fs.readFileSync(path.join(dir, n.name), "utf8")); } catch { return false; }
   }
   return {
+    names,
     get(src) {
       const d = read(src);
       if (!d) return d;

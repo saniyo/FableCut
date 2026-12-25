@@ -1793,6 +1793,7 @@ function listenSSE() {
   es.addEventListener("change", () => { noteActivity(); syncFromServer(); scheduleOfflineCheck(); });
   es.addEventListener("proxy", (e) => onProxyEvent(e.data));
   es.addEventListener("transcript", (e) => onTranscriptEvent(e.data));
+  es.addEventListener("speech", (e) => self.FableCutSpeech?.onEvent(e.data));   // TSG: Voices & takes
   es.addEventListener("versions", (e) => {
     let d = {};
     try { d = JSON.parse(e.data); } catch { }
@@ -10558,6 +10559,7 @@ function buildTranscriptPage() {
     }
   });
   trState.built = true;
+  self.FableCutSpeech?.attach(root);   // TSG: the tab's second page, Voices & takes
 }
 function renderTranscript(force = false) {
   if (!trState.open || !els.transcriptPage) return;

@@ -2627,6 +2627,27 @@ keep the `voice` key when you edit media. While a voice is being recorded the ta
 edits back and loads them when the take is saved. Needs a secure context (localhost, https, or the
 address allowed in `chrome://flags/#unsafely-treat-insecure-origin-as-secure`).
 
+## Voices and takes (`speech.py`, `speech.js`, `speech-lines.js`, `speech-ui.js`)
+
+Listening comes before editing. The server hears every clip of the open project: who speaks and when (pyannote segmentation +
+WeSpeaker voice prints, onnxruntime), and what (faster-whisper), one phrase at a time. It runs on this computer; nothing is sent.
+`FABLECUT_SPEECH="python|…/speech.py|--voices|DIR"` turns it on; DIR holds `pyannote-segmentation-3.0.onnx` and
+`wespeaker_en_voxceleb_resnet34_LM.onnx`; the Whisper models must already be in the cache.
+
+- In the editor: Transcript tab → **Voices & takes**. *In the video* lists what is wrong in the open sequence: a phrase cut in the
+  middle, a take mark that is heard, the same words said twice. **Whole phrase**, **Cut it off**, **Fix all**, **Mute shot**.
+  *In the clips* lists every phrase; double-click to correct it, pick what it is, **Add to video** inserts it whole.
+- A spoken "Дубль / Мітка / Кадр / Take …" is a take mark. "Добрий дубль" / "Good take" and "Брак" / "Bad take" at the end of a
+  take judge all of it.
+  Read what a mark says about the picture too ("take two, the module goes to repair"): it tells what the shot is for, so a caption
+  doesn't claim the opposite.
+- **Agents**: before you place a single clip, `POST /api/speech {action:"start", srcs}` and wait until `view` shows no `job`. Read
+  `files[src].lines`. Cut only between phrases, never use take marks, filler or a take called bad, use a repeated phrase once (the
+  best, usually the last). A line with `alt` or words under 0.5 isn't certain: don't put it in a caption as a fact, ask. After the
+  edit there must be nothing left under *In the video* (the same check: `FableCutLines.check`).
+- A fix that lengthens a blurred shot can show what its box doesn't cover: look at those frames.
+- Files: `analysis/speech/<file>.json`, `analysis/speech/voices.json` (voice prints and names; they never leave the server).
+
 ## Look at the footage (`fablecut_frame`)
 
 `fablecut_analyze_reference` gives you the **ears** — where the cuts are, how hard

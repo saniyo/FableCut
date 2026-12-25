@@ -70,6 +70,7 @@ const MediaLib = require("./media-lib");
 const { createProxies } = require("./proxy");
 const { createMediaFiles, canonicalSrc } = require("./media-files");
 const { createTranscripts } = require("./transcripts");
+const { createSpeech } = require("./speech");
 const Delivery = require("./delivery");
 const { createProjects } = require("./projects");
 const { createContainers, TRASH_DAYS } = require("./containers");
@@ -138,7 +139,7 @@ if (process.env.FABLECUT_CONTAINERS === "1" || containers.enabled()) {
 /* TSG: storages (storages.js) and the planner: what to make next, from footage no project uses yet (planner.js) */
 const storages = createStorages({ dataDir: DATA_DIR, containers, projects, log: (m) => console.warn("  " + m), changed: () => { broadcast("planner"); if (planner) planner.turn(); } });
 const planner = process.env.FABLECUT_PLANNER === "1" && containers.enabled()
-  ? createPlanner({ dataDir: DATA_DIR, projects, containers, storages, log: (m) => console.warn("  " + m), changed: () => broadcast("planner") }) : null;
+  ? createPlanner({ dataDir: DATA_DIR, projects, containers, storages, speech: () => speech, log: (m) => console.warn("  " + m), changed: () => broadcast("planner") }) : null;
 const history = createHistory({ projects, autoMinutes: Number(process.env.FABLECUT_AUTO_VERSION_MIN) || 10 });
 /* project.json that can't be read at startup (a crash mid-write by another tool, a
    bad hand edit): keep it aside and put back the newest good copy. */
@@ -188,6 +189,8 @@ function broadcast(event = "change", data = event) {
 const proxies = createProxies({ dir: PROXIES_DIR, resolveSrc, probe: probeFile, broadcast: (ev, data) => broadcast(ev, data) });
 /* Word transcripts, one per version of a file (fablecut_transcribe, the Transcript tab). */
 const transcripts = createTranscripts({ dir: path.join(ANALYSIS_DIR, "transcripts"), resolveSrc });
+/* Who says what and when, heard on this computer (Voices & takes in the Transcript tab). */
+const speech = createSpeech({ dir: path.join(ANALYSIS_DIR, "speech"), resolveSrc, transcripts, broadcast });
 const mediaFiles = createMediaFiles({ mediaDir: MEDIA_DIR });
 /* A /media/… src → its absolute path (whether or not the file is there now). */
 function srcFile(src) {
@@ -1212,6 +1215,17 @@ const server = http.createServer(async (req, res) => {
       if (a === "restore") { const r = mediaFiles.restore(opts.id); broadcast("change"); sendJSON(res, 200, { restored: r.restored }); return; }
       sendJSON(res, 400, { error: "action is list, mkdir, move, trash, trash-list or restore" });
     } catch (e) { sendJSON(res, 400, { error: String(e.message || e) }); }
+    return;
+  }
+
+  /* API (TSG): who says what and when (speech.js). POST /api/speech {action, …}:
+       view {srcs} → {available, models, job, voices, files:{src: {lines, edits, …} | null}}
+       start {srcs, again?, model?, language?, hint?} → {started} · cancel
+       line {src, key, kind?, text?} corrects a line · voice {id, name} names a voice
+     Progress and changes arrive as SSE event "speech". */
+  if (p === "/api/speech" && req.method === "POST") {
+    try { sendJSON(res, 200, speech.act(JSON.parse((await readBody(req)).toString("utf8") || "{}"))); }
+    catch (e) { sendJSON(res, Number.isInteger(e.code) ? e.code : 400, { error: String(e.message || e) }); }
     return;
   }
 

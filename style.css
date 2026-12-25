@@ -5301,3 +5301,45 @@ body.pp-on #toast { z-index: 10020; }
   .pp-lock { margin-right: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .pp-drawer, .pp-scrim { transition: none; } .pp-mic.rec, .pp-info i { animation: none; } }
+
+/* Voices & takes (speech-ui.js): the Transcript tab's second page */
+.sp-tabs { display: flex; gap: 2px; padding: 8px 10px 0; background: var(--panel-sub); }
+.sp-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--dim); font: 600 12px "Segoe UI", sans-serif; padding: 6px 10px; cursor: pointer; }
+.sp-tabs button.on { color: var(--text); border-color: var(--accent); }
+.sp-tabs b { display: inline-block; min-width: 17px; margin-left: 6px; padding: 1px 5px; border-radius: 9px; background: #c76a12; color: #fff; font-size: 10px; text-align: center; }
+.sp-tabs b[hidden] { display: none; }
+.sp-page { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.tr-page.sp-on > :is(.tr-head, .tr-body, .tr-foot) { display: none; }
+.tr-page.sp-on > .sp-page { display: flex; }
+.sp-top { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); background: var(--panel-sub); }
+.sp-opts { display: flex; flex-direction: column; gap: 6px; }
+.sp-opts[hidden] { display: none; }
+.sp-body h4 .btn { float: right; }
+.sp-auto { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--dim); cursor: pointer; }
+.sp-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 24px; font-size: 13px; line-height: 1.5; outline: none; }
+.sp-body h4 { margin: 12px 0 6px; font-size: 12px; font-weight: 600; }
+.sp-body h4 small { color: var(--dim); font-weight: 400; margin-left: 4px; }
+.sp-body section { margin: 10px 0 14px; }
+.sp-body section > header { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--dim); }
+.sp-body section > header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-issue, .sp-line { display: grid; grid-template-columns: 58px 1fr; gap: 4px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.sp-issue > .tr-tc, .sp-line > .tr-tc { background: none; border: 0; padding: 2px 0; margin: 0; text-align: left; align-self: start; font-family: inherit; white-space: nowrap; }
+.sp-issue b { display: block; font-size: 12px; font-weight: 600; color: #ffb454; }
+.sp-issue.under b { color: var(--dim); }
+.sp-issue p, .sp-line p { display: flex; gap: 6px; margin: 5px 0 0; align-items: center; }
+.sp-who { background: none; border: 0; padding: 0 6px 0 0; font: 600 11px "Segoe UI", sans-serif; color: color-mix(in srgb, var(--c) 65%, #fff); cursor: pointer; }
+.sp-who:hover { text-decoration: underline; }
+.sp-text { user-select: text; }
+.sp-text u { text-decoration: underline dotted #ffb454; text-underline-offset: 3px; }
+.sp-text[contenteditable="plaintext-only"] { background: var(--well); outline: 1px solid var(--accent); border-radius: 3px; padding: 1px 4px; user-select: text; }
+.sp-line.mark .sp-text, .sp-line.out .sp-text { color: var(--dim); text-decoration: line-through; }
+.sp-line em { margin-left: 6px; font: 600 10px "Segoe UI", sans-serif; color: #ffb454; white-space: nowrap; }
+.sp-line em.ok { color: #6fd08c; }
+.sp-alt { display: block; background: none; border: 0; padding: 3px 0 0; color: var(--dim); font: 12px "Segoe UI", sans-serif; text-align: left; cursor: pointer; }
+.sp-alt:hover { color: var(--text); text-decoration: underline; }
+.sp-line select { background: var(--panel); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font: 11px "Segoe UI", sans-serif; padding: 2px 5px; }
+.sp-show { display: flex; flex-wrap: wrap; gap: 4px; }
+.sp-show button { background: var(--panel-2); border: 0; border-radius: 10px; color: var(--dim); font: 11px "Segoe UI", sans-serif; padding: 3px 9px; cursor: pointer; }
+.sp-show button.on { background: var(--accent); color: #fff; }
+.sp-show i { font-style: normal; opacity: 0.75; }
+:is([data-layout~="phone"], [data-layout~="tablet"]) .sp-page :is(.btn, select) { min-height: 36px; }
